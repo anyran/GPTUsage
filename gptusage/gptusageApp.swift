@@ -65,7 +65,8 @@ struct gptusageApp: App {
     @StateObject private var store: UsageStore
 
     init() {
-        let store = UsageStore()
+        // A hosted unit test must never load a real account or start background requests.
+        let store = UsageStore(defaults: gptUsageIsTestHost ? nil : .standard)
         _store = StateObject(wrappedValue: store)
 
         if !gptUsageIsTestHost && gptUsageInstanceGuard == nil {

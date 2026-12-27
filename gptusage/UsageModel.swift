@@ -366,7 +366,7 @@ final class UsageStore: ObservableObject {
 
     @Published var language: AppLanguage {
         didSet {
-            UserDefaults.standard.set(language.rawValue, forKey: "usageStore.language")
+            defaults?.set(language.rawValue, forKey: "usageStore.language")
         }
     }
 
@@ -380,6 +380,7 @@ final class UsageStore: ObservableObject {
     @Published private(set) var resetStatus = ""
     @Published private(set) var resetCandidateAccountID: UUID? = nil
 
+    private let defaults: UserDefaults?
     private let defaultsKey = "usageStore.v2"
     private let usageClient = ChatGPTUsageClient()
     private let prewarmClient = ChatGPTPrewarmClient()
@@ -471,9 +472,11 @@ final class UsageStore: ObservableObject {
         Calendar.current.date(from: DateComponents(hour: hour, minute: 0)) ?? .now
     }
 
-    init() {
+    /// A nil store keeps the test host offline and independent of the user's preferences.
+    init(defaults: UserDefaults? = .standard) {
+        self.defaults = defaults
         if
-            let data = UserDefaults.standard.data(forKey: defaultsKey),
+            let data = defaults?.data(forKey: defaultsKey),
             let persisted = try? JSONDecoder().decode(Persisted.self, from: data)
         {
             // Remove placeholder accounts written by early development builds.
@@ -519,15 +522,16 @@ final class UsageStore: ObservableObject {
             prewarmSecondTime = Self.defaultPrewarmDate(hour: 13)
             prewarmThirdTime = Self.defaultPrewarmDate(hour: 18)
             prewarmTimes = []
-            automaticRefreshEnabled = true
+            automaticRefreshEnabled = defaults != nil
             historyRecordingEnabled = true
             showAPICostEstimate = true
         }
 
         language = AppLanguage(
-            rawValue: UserDefaults.standard.string(forKey: "usageStore.language") ?? "chinese"
+            rawValue: defaults?.string(forKey: "usageStore.language") ?? "chinese"
         ) ?? .chinese
 
+        guard defaults != nil else { return }
         if selectedAccountID == nil {
             selectedAccountID = accounts.first?.id
         }
@@ -617,7 +621,7 @@ final class UsageStore: ObservableObject {
     }
 
     func refreshLiveUsage() async {
-        guard !isRefreshing else { return }
+        guard defaults != nil, !isRefreshing else { return }
         isRefreshing = true
         syncState = .loading
         defer { isRefreshing = false }
@@ -675,7 +679,7 @@ final class UsageStore: ObservableObject {
 
     private func startAutomaticRefresh() {
         refreshTask?.cancel()
-        guard automaticRefreshEnabled else { return }
+        guard defaults != nil, automaticRefreshEnabled else { return }
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await refreshLiveUsage()
@@ -690,6 +694,7 @@ final class UsageStore: ObservableObject {
 
     private func startPrewarmScheduler() {
         prewarmTask?.cancel()
+        guard defaults != nil else { return }
         prewarmTask = Task { @MainActor [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
@@ -918,6 +923,7 @@ final class UsageStore: ObservableObject {
     }
 
     private func save() {
+        guard let defaults else { return }
         let persisted = Persisted(
             accounts: accounts,
             selectedAccountID: selectedAccountID,
@@ -938,7 +944,7 @@ final class UsageStore: ObservableObject {
         )
 
         if let data = try? JSONEncoder().encode(persisted) {
-            UserDefaults.standard.set(data, forKey: defaultsKey)
+            defaults.set(data, forKey: defaultsKey)
         }
 
         if rotationEnabled {

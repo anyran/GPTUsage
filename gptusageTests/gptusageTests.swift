@@ -8,10 +8,35 @@ import Foundation
 
 struct gptusageTests {
 
-    @Test func example() async throws {
-        // Write your test here and use APIs like `#expect(...)` to check expected conditions.
-        // Swift Testing Documentation
-        // https://developer.apple.com/documentation/testing
+    @MainActor
+    @Test func offlineStoreStartsEmptyAndIgnoresRefresh() async {
+        let store = UsageStore(defaults: nil)
+        #expect(store.accounts.isEmpty)
+        #expect(store.selectedAccount == nil)
+        #expect(!store.automaticRefreshEnabled)
+        #expect(store.prewarmTimes.isEmpty)
+        await store.refreshLiveUsage()
+        #expect(store.lastSync == nil)
+        #expect(store.codexTokenUsage.eventCount == 0)
+        #expect(store.accounts.isEmpty)
+    }
+
+    @Test func forecastReportsExhaustionBeforeReset() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let account = UsageAccount(
+            displayName: "Plus",
+            email: "plus@unit-test.invalid",
+            fiveHourUsed: 60,
+            resetDate: start.addingTimeInterval(5 * 3600),
+            history: [
+                UsageHistoryPoint(timestamp: start.addingTimeInterval(3600), fiveHourUsed: 30, weeklyUsed: 0),
+                UsageHistoryPoint(timestamp: start.addingTimeInterval(7200), fiveHourUsed: 60, weeklyUsed: 0)
+            ]
+        )
+        let forecast = try #require(usageForecast(account: account, scope: .current))
+        #expect(forecast.exhaustsBeforeReset)
+        #expect(forecast.exhaustionDate == start.addingTimeInterval(12_000))
+        #expect(forecast.summary(language: .chinese).contains("预计用完"))
     }
 
     @Test func tokenUsageIsGroupedByRequestModel() {

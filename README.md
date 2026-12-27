@@ -1,5 +1,7 @@
 # GPT Usage
 
+[![GPT Usage CI](https://github.com/anyran/GPTUsage/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anyran/GPTUsage/actions/workflows/ci.yml)
+
 GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 
 ## 当前功能
@@ -41,7 +43,19 @@ GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 
 ChatGPT 的预存重置机会属于账户权益。官方文档目前只说明在 ChatGPT 桌面端、网页 Usage 或 Codex CLI 中查看和确认，没有公开第三方应用执行重置的 API。GPT Usage 不调用未公开接口，也不模拟点击。应用只根据可读取的官方 Usage 数据判断候选条件。命中后打开官方 Usage 设置，等待用户确认，再通过手动刷新确认结果。重置机会不会被应用拿来测试。
 
-## 构建 DMG
+## 构建和持续集成
+
+使用安装了 Xcode 27 和 Python 3 的 Apple Silicon Mac。应用最低支持 macOS 14。首次构建前，请打开 Xcode 完成组件安装。
+
+每次推送或提交拉取请求都会触发 [GitHub Actions](https://github.com/anyran/GPTUsage/actions/workflows/ci.yml)。也可以在 Actions 中选择 **Run workflow**，或在此仓库内执行 `gh workflow run ci.yml --ref main`。
+
+只运行离线单元测试时执行以下命令。测试宿主不加载本机账号、不启动预热或自动刷新。脚本会核对 Xcode 的测试结果，未执行测试、失败或跳过测试都会使检查失败。
+
+```sh
+./scripts/run_tests.sh
+```
+
+仅构建安装包时执行以下命令。
 
 ```sh
 zsh scripts/build_dmg.sh
@@ -49,7 +63,7 @@ zsh scripts/build_dmg.sh
 
 产物位于 `dist/GPT-Usage-1.1.dmg`。打开 DMG 后，将 `GPT Usage.app` 拖入 `Applications` 文件夹完成安装。
 
-发布测试使用以下命令。它会运行 9 个单元测试、构建 Release DMG、验证签名、检查 arm64 架构和扫描应用包中的敏感或种子数据。
+以下命令在本地执行与 CI 相同的检查。它会运行单元测试、构建 Release DMG，并在独立挂载点验证镜像完整性、应用签名、arm64 架构、安装背景、Applications 链接和应用包中的常见凭据或示例数据。CI 使用临时签名，不上传安装包，也不提交 Apple 公证。
 
 ```sh
 zsh scripts/release_check.sh
