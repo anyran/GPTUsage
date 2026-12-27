@@ -19,6 +19,7 @@ GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 - 通过 ChatGPT 官方 OAuth 登录添加多个账号，账号邮箱、套餐和用量从登录会话读取
 - 支持多个账号的状态栏轮换显示，每个账号可以单独加入或移出轮换
 - 首次启动默认显示中文，可在设置中切换中文、English 或跟随 macOS
+- 可选登录 Mac 后自动启动，直接在菜单栏显示用量
 - 从 1.2 起支持自动检查 GitHub 正式版，可在菜单栏或设置中一键下载并安装
 - 以真实时间轴记录五小时和周用量曲线，显示实测线、配速参考线和样本充足时的预测虚线
 - 只读解析 Codex 本地 telemetry 中已有的 Token 统计
@@ -37,6 +38,12 @@ GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 应用通过 OAuth 登录并查询用量，不拦截或改写 Codex 的请求，不模拟 Codex 的 User-Agent。可选的额度预热会发送真实请求，默认关闭。Token 统计只读取 Codex 已经写入 `~/.codex/sessions/**/*.jsonl` 的根会话记录，不写入 Codex 文件。读取时只接受 `thread_source=user` 的会话，因此不会把子代理的模型混入当前账号统计。
 
 应用没有启用 App Sandbox，这是为了读取现有 Codex 登录缓存。DMG 是未公证的 arm64 构建，应用包使用 ad-hoc 本地签名，首次打开时可能需要在系统设置中允许打开。
+
+## 登录时启动
+
+将 GPT Usage 拖到「应用程序」并从那里打开。在 **设置 → 通用 → 启动与语言** 中打开 **登录时启动 GPT Usage**，下次登录当前 macOS 用户后，应用会在菜单栏运行。首次安装默认关闭。
+
+开关通过 Apple 的 [SMAppService.mainApp](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp) 管理当前用户的登录项。如果 macOS 需要批准，点 **打开登录项…** 前往系统设置。返回应用后，开关会同步系统状态。关闭开关会移除登录项，当前运行的应用会继续工作。
 
 ## 应用内更新
 
@@ -87,13 +94,13 @@ zsh scripts/release_check.sh
 将新的 `v主版本.次版本` 或 `v主版本.次版本.补丁版本` 标签推送到 GitHub 即可发布。例如，在准备好下一个版本的提交上执行以下命令。
 
 ```sh
-git tag -a v1.2 -m "GPT Usage v1.2"
-git push origin refs/tags/v1.2
+git tag -a v1.2.1 -m "GPT Usage v1.2.1"
+git push origin refs/tags/v1.2.1
 ```
 
-工作流使用标签设置本次构建的应用版本和 DMG 文件名，不修改工程文件。可在打标签前将本版更新说明提交到 `docs/releases/v1.2.md`。若没有该文件，发布页仍会包含下载链接、安装说明和校验方法。
+工作流使用标签设置本次构建的应用版本和 DMG 文件名，不修改工程文件。可在打标签前将本版更新说明提交到 `docs/releases/v1.2.1.md`。若没有该文件，发布页仍会包含下载链接、安装说明和校验方法。
 
-测试、构建和挂载验证全部通过后，独立的发布任务会核对标签指向的提交和文件校验值，再创建公开 Release，附上 DMG 与同名 `.sha256` 文件。工作流不会覆盖已有 Release 或草稿。下载两个文件后，在同一目录运行 `shasum -a 256 -c GPT-Usage-1.2.dmg.sha256`，请按实际版本替换文件名。
+测试、构建和挂载验证全部通过后，独立的发布任务会核对标签指向的提交和文件校验值，再创建公开 Release，附上 DMG 与同名 `.sha256` 文件。工作流不会覆盖已有 Release 或草稿。下载两个文件后，在同一目录运行 `shasum -a 256 -c GPT-Usage-1.2.1.dmg.sha256`，请按实际版本替换文件名。
 
 ### Developer ID 签名与公证
 

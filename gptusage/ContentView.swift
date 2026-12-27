@@ -1404,7 +1404,8 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
-            Section(uiText("语言", "Language", language)) {
+            Section(uiText("启动与语言", "Startup and language", language)) {
+                LoginItemSettingsRow()
                 Picker(uiText("界面语言", "Display language", language), selection: $store.language) {
                     ForEach(AppLanguage.allCases) { value in Text(value.title).tag(value) }
                 }

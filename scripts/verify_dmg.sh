@@ -27,6 +27,10 @@ codesign --verify --deep --strict "$APP_PATH"
 lipo -verify_arch arm64 "$APP_PATH/Contents/MacOS/gptusage"
 PLIST="$APP_PATH/Contents/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$PLIST")" != true ]]; then
+  print -u2 "GPT Usage must launch as a menu-bar app at login"
+  exit 1
+fi
 # The in-app updater accepts only this app identity, asset name and size.
 if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" != com.msoox.gptusage ||
       "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")" != gptusage ||
