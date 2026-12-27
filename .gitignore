@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Xcode user state and local build products
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
+
+# Local distribution artifacts. Upload DMGs through GitHub Releases.
+dist/
+
+# Python helper caches
+__pycache__/
+*.pyc

@@ -1,0 +1,82 @@
+# GPT Usage
+
+GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
+
+## 当前功能
+
+- 状态栏图标显示当前账号实际返回窗口的用量百分比
+- 弹出面板按订阅类型显示可用窗口、剩余额度、重置倒计时和配速
+- 配速使用正负百分数表达
+  - 正数表示低于按时间计算的预期用量
+  - 负数表示高于按时间计算的预期用量
+- 自动读取本机 Codex OAuth 登录缓存
+- 支持通过浏览器 OAuth 连接 ChatGPT，并把凭据保存到 macOS Keychain
+- 每 60 秒自动刷新，也可以手动刷新
+- 通过 ChatGPT 官方 OAuth 登录添加多个账号，账号邮箱、套餐和用量从登录会话读取
+- 支持多个账号的状态栏轮换显示，每个账号可以单独加入或移出轮换
+- 首次启动默认显示中文，可在设置中切换中文、English 或跟随 macOS
+- 以真实时间轴记录五小时和周用量曲线，显示实测线、配速参考线和样本充足时的预测虚线
+- 只读解析 Codex 本地 telemetry 中已有的 Token 统计
+- 按 Codex telemetry 的 `model` 字段分别统计每个请求模型的 Token、事件数和费用
+- 使用公开 API 标准短上下文价格计算等效费用估算
+- 可选的额度预热，每天设置三个时间点，按账号独立启用
+- 预热只使用本机 telemetry 已观测到的实际请求模型，无法确认模型时跳过，不默认使用虚构模型
+- 读取重置机会的只读状态。命中周额度耗尽或到期前 30 分钟规则时，打开官方 Usage 页面等待用户确认
+
+## 登录和数据来源
+
+应用首先读取 `~/.codex/auth.json`，也会读取应用自己的 Keychain 凭据。用量请求使用 ChatGPT 的内部 `wham/usage` 接口，并根据返回的五小时窗口和周窗口更新界面。
+
+窗口会按账号实际返回的数据选择。Plus 显示五小时和每周窗口，Pro 只显示每周窗口。应用不会给 Pro 账号补造五小时重置时间。
+
+请求安全边界保持在只读范围。应用只发送用量查询和 OAuth 登录交换。预热是明确关闭的可选真实请求，会在执行前提醒可能消耗额度。应用不拦截或改写 Codex 的请求，不模拟 Codex 的 User-Agent，不提交对话内容，也不执行聊天、账号设置或额度变更操作。Token 统计只读取 Codex 已经写入 `~/.codex/sessions/**/*.jsonl` 的根会话记录，不写入 Codex 文件。读取时只接受 `thread_source=user` 的会话，因此不会把子代理的模型混入当前账号统计。
+
+应用没有启用 App Sandbox，这是为了读取现有 Codex 登录缓存。DMG 是未公证的 arm64 构建，应用包使用 ad-hoc 本地签名，首次打开时可能需要在系统设置中允许打开。
+
+## 额度预热
+
+预热默认关闭。打开后，应用仅在保持运行时检查三个时间点，并通过 ChatGPT 登录使用的 Codex Responses 路由发送一个最小请求。每次发送都会消耗订阅额度，因此不保证适合所有账号，也不会在后台创建 LaunchAgent。预热只会使用当前本机 telemetry 记录过的实际模型，无法确认模型时跳过。预热失败会显示在控制面板，应用不会自动重试同一个时间点。
+
+## 限额重置机会
+
+ChatGPT 的预存重置机会属于账户权益。官方文档目前只说明在 ChatGPT 桌面端、网页 Usage 或 Codex CLI 中查看和确认，没有公开第三方应用执行重置的 API。GPT Usage 不调用未公开接口，也不模拟点击。应用只根据可读取的官方 Usage 数据判断候选条件。命中后打开官方 Usage 设置，等待用户确认，再通过手动刷新确认结果。重置机会不会被应用拿来测试。
+
+## 构建 DMG
+
+```sh
+zsh scripts/build_dmg.sh
+```
+
+产物位于 `dist/GPT-Usage-1.1.dmg`。打开 DMG 后，将 `GPT Usage.app` 拖入 `Applications` 文件夹完成安装。
+
+发布测试使用以下命令。它会运行 9 个单元测试、构建 Release DMG、验证签名、检查 arm64 架构和扫描应用包中的敏感或种子数据。
+
+```sh
+zsh scripts/release_check.sh
+```
+
+正式签名和公证需要本机安装 Developer ID Application 证书，并在 Keychain 中保存 Notarytool 凭据。完成准备后执行下面的命令。
+
+```sh
+# 首次配置时在本机执行，不要把 App 专用密码提交到仓库或聊天中
+xcrun notarytool store-credentials GPTUsageNotary \
+  --apple-id "your-apple-id@example.com" \
+  --team-id "TEAMID" \
+  --password "APP_SPECIFIC_PASSWORD"
+
+SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="GPTUsageNotary" \
+zsh scripts/notarize_dmg.sh
+```
+
+`scripts/run_tests.sh` 默认只运行稳定的单元测试。菜单栏应用的 UI 自动化保留在 Xcode 工程中，但 macOS 测试 runner 在不同系统上对 `LSUIElement` 应用的激活行为不一致，因此没有把它作为阻断发布的自动化检查。
+
+## 隐私和发布说明
+
+仓库源码和 DMG 不包含 ChatGPT 账号、OAuth Token、用量快照、Codex 会话文件或本机用户设置。账号凭据只在运行应用的 Mac 上保存到 Keychain，状态和历史快照保存在该用户的本地偏好设置中。`dist/`、`.DS_Store`、Xcode 用户状态和本地构建目录已加入 `.gitignore`，DMG 建议作为 GitHub Release 附件发布，而不是提交到源码仓库。
+
+仓库已附带 MIT 许可证。正式面向用户发布时仍应使用开发者证书签名并完成 Apple 公证。当前示例构建是 arm64 的 ad-hoc 签名版本，适合测试和内部分发。
+
+## 当前限制
+
+ChatGPT 用量接口没有公开稳定的开发者契约，接口字段或登录流程变化时需要同步调整客户端。额度曲线记录的是应用成功读取到的百分比快照，Token 统计只代表 Codex telemetry 已记录的本地事件，不能替代 ChatGPT 服务器的额度百分比。Telemetry 事件数不等同于服务端 HTTP 请求数。首 Token 延迟和输出速率来自已完成回合的 `task_complete` 计时字段，当前正在进行的回合要等 Codex 写入完成记录后才会计入这两项指标。API 等效费用使用公开标准价格估算，不能视为 ChatGPT 订阅账单。当前构建只包含 Apple Silicon arm64 架构，并使用 ad-hoc 本地签名，未进行 Apple 公证。

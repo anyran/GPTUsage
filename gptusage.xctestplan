@@ -1,0 +1,29 @@
+{
+  "configurations" : [
+    {
+      "id" : "A7D0B7B5-79A9-4E43-9A0F-8F0E4A9F4A01",
+      "name" : "Default",
+      "options" : {
+        "commandLineArgumentEntries" : [],
+        "environmentVariableEntries" : []
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:gptusage.xcodeproj",
+      "identifier" : "53ECFE2930DF7534009FBF3B",
+      "name" : "gptusage"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:gptusage.xcodeproj",
+        "identifier" : "53ECFE3830DF7535009FBF3B",
+        "name" : "gptusageTests"
+      }
+    }
+  ],
+  "version" : 1
+}
