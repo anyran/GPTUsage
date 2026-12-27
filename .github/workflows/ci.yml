@@ -3,13 +3,37 @@ name: GPT Usage CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: macos-14
+    name: macOS tests and Release DMG
+    runs-on: xcode-27
+    timeout-minutes: 20
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show build environment
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
 
       - name: Run unit tests
-        run: zsh scripts/run_tests.sh
+        run: ./scripts/run_tests.sh
+
+      - name: Build Release DMG
+        run: ./scripts/build_dmg.sh
+
+      - name: Verify installer and app bundle
+        run: ./scripts/verify_dmg.sh dist/GPT-Usage-*.dmg
