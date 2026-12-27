@@ -36,6 +36,8 @@ struct gptusageTests {
         let forecast = try #require(usageForecast(account: account, scope: .current))
         #expect(forecast.exhaustsBeforeReset)
         #expect(forecast.exhaustionDate == start.addingTimeInterval(12_000))
+        #expect(forecast.lineEndDate == forecast.exhaustionDate)
+        #expect(forecast.endPercent == 100)
         #expect(forecast.summary(language: .chinese).contains("预计用完"))
     }
 
@@ -175,6 +177,7 @@ struct gptusageTests {
 
         let forecast = usageForecast(account: account, scope: .current)
         #expect(forecast?.exhaustsBeforeReset == false)
+        #expect(forecast?.lineEndDate == reset)
         #expect(forecast.map { $0.summary(language: .chinese).contains("周期结束时剩余") } == true)
     }
 

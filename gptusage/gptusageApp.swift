@@ -7,7 +7,7 @@ private final class SingleInstanceGuard {
 
     init?() {
         let path = "/tmp/com.msoox.gptusage.instance.lock"
-        let descriptor = open(path, O_CREAT | O_RDWR, 0o600)
+        let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { return nil }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
@@ -23,7 +23,7 @@ private final class SingleInstanceGuard {
 }
 
 private let gptUsageIsTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-private let gptUsageInstanceGuard = gptUsageIsTestHost ? nil : SingleInstanceGuard()
+@MainActor private var gptUsageInstanceGuard = gptUsageIsTestHost ? nil : SingleInstanceGuard()
 
 /// A diagnostic entry point used by release verification. The normal app remains
 /// menu-bar-only and opens this same dashboard from the popover's `openWindow`
@@ -63,11 +63,15 @@ private final class DashboardVerificationWindow {
 @main
 struct gptusageApp: App {
     @StateObject private var store: UsageStore
+    @StateObject private var updates: UpdateController
 
     init() {
-        // A hosted unit test must never load a real account or start background requests.
-        let store = UsageStore(defaults: gptUsageIsTestHost ? nil : .standard)
+        // Test hosts and duplicate processes must never start account or update requests.
+        let active = !gptUsageIsTestHost && gptUsageInstanceGuard != nil
+        let store = UsageStore(defaults: active ? .standard : nil)
         _store = StateObject(wrappedValue: store)
+        let updates = UpdateController(defaults: active ? .standard : nil)
+        _updates = StateObject(wrappedValue: updates)
 
         if !gptUsageIsTestHost && gptUsageInstanceGuard == nil {
             DispatchQueue.main.async {
@@ -80,9 +84,47 @@ struct gptusageApp: App {
         }
     }
 
+    /// Keep the original process alive until Launch Services has started the replacement.
+    /// If launch fails the installer swaps the original bundle back into position.
+    @MainActor
+    static func launchReplacement(at url: URL) async throws {
+        guard !gptUsageIsTestHost, gptUsageInstanceGuard != nil else { throw UpdateFailure.relaunch }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = NSApplication.shared.isActive
+        gptUsageInstanceGuard = nil
+        do {
+            let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  app.bundleIdentifier == Bundle.main.bundleIdentifier,
+                  app.bundleURL?.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path
+            else { throw UpdateFailure.relaunch }
+            for _ in 0..<100 {
+                if app.isTerminated { throw UpdateFailure.relaunch }
+                if app.isFinishedLaunching {
+                    // A duplicate rejected by the single-instance guard can briefly
+                    // report a finished launch before terminating on the main queue.
+                    try await Task.sleep(for: .milliseconds(500))
+                    guard !app.isTerminated else { throw UpdateFailure.relaunch }
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            app.terminate()
+            for _ in 0..<20 where !app.isTerminated {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw UpdateFailure.relaunch
+        } catch {
+            gptUsageInstanceGuard = SingleInstanceGuard()
+            throw error
+        }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             MenuBarPopover(store: store)
+                .environmentObject(updates)
                 .environment(\.appLanguage, store.language)
         } label: {
             StatusItemLabel(account: store.selectedAccount)
@@ -98,13 +140,15 @@ struct gptusageApp: App {
 
         Window("GPT Usage Settings", id: "settings") {
             SettingsView(store: store)
+                .environmentObject(updates)
                 .environment(\.appLanguage, store.language)
         }
-        .defaultSize(width: 700, height: 660)
+        .defaultSize(width: 760, height: 620)
 
         Settings {
             SettingsView(store: store)
-                .frame(width: 700, height: 660)
+                .frame(width: 760, height: 620)
+                .environmentObject(updates)
                 .environment(\.appLanguage, store.language)
         }
     }

@@ -5,6 +5,13 @@ private func uiText(_ chinese: String, _ english: String, _ language: AppLanguag
     language.usesChinese ? chinese : english
 }
 
+private enum AppSpacing {
+    static let windowInset: CGFloat = 28
+    static let verticalInset: CGFloat = 24
+    static let cardInset: CGFloat = 22
+    static let popoverInset: CGFloat = 20
+}
+
 struct StatusItemLabel: View {
     let account: UsageAccount?
 
@@ -26,7 +33,7 @@ struct MenuBarPopover: View {
     private var account: UsageAccount? { store.selectedAccount }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("GPT Usage")
@@ -34,9 +41,11 @@ struct MenuBarPopover: View {
                     Text(account?.email ?? uiText("尚未登录 ChatGPT", "No ChatGPT account", language))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 Spacer()
-                if let account { PaceBadge(value: account.paceDelta) }
+                if let account { PaceBadge(value: account.paceDelta).fixedSize() }
             }
 
             if let account {
@@ -70,12 +79,8 @@ struct MenuBarPopover: View {
                 .frame(height: 76)
 
                 HStack {
-                    Text(uiText("配速", "pace", language))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    PaceBadge(value: account.paceDelta)
-                    Spacer()
                     SyncStatusBadge(state: store.syncState)
+                    Spacer()
                     Button {
                         store.sync()
                     } label: {
@@ -85,25 +90,25 @@ struct MenuBarPopover: View {
                     .help(uiText("刷新用量", "Refresh usage", language))
                 }
             } else {
-                ContentUnavailableView(
-                    uiText("没有账号", "No account", language),
-                    systemImage: "person.crop.circle.badge.plus",
-                    description: Text(uiText("在控制面板中使用 OAuth 添加 ChatGPT 账号。", "Add a ChatGPT account with OAuth in the dashboard.", language))
-                )
+                Button {
+                    store.connectChatGPT()
+                } label: {
+                    Label(uiText("登录 ChatGPT", "Sign in to ChatGPT", language), systemImage: "person.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
 
+            UpdateOffer(compact: true)
+
             Divider()
-            HStack {
-                Button(uiText("打开用量概览", "Open usage overview", language)) {
+            HStack(spacing: 10) {
+                Button(uiText("用量概览", "Overview", language)) {
                     openWindowAndActivate("dashboard")
                 }
-                Button(uiText("打开设置", "Open Settings", language)) {
+                Button(uiText("设置…", "Settings…", language)) {
                     openWindowAndActivate("settings")
-                }
-                if account == nil {
-                    Button(uiText("使用 OAuth 登录", "Sign in with OAuth", language)) {
-                        store.connectChatGPT()
-                    }
                 }
                 Spacer()
                 Button(uiText("退出", "Quit", language)) {
@@ -111,8 +116,8 @@ struct MenuBarPopover: View {
                 }
             }
         }
-        .padding(16)
-        .frame(width: 340)
+        .padding(AppSpacing.popoverInset)
+        .frame(width: 368)
     }
 
     private func openWindowAndActivate(_ id: String) {
@@ -134,18 +139,21 @@ struct DashboardView: View {
     var body: some View {
         Group {
             if let account = store.selectedAccount {
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(uiText("用量概览", "Usage overview", language))
                                     .font(.title2.bold())
-                                Text(uiText("快速查看当前账号的额度和使用趋势", "A focused view of the selected account's allowance and trend", language))
+                                Text(uiText("当前账号的剩余额度与使用趋势", "Remaining allowance and trends", language))
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            AccountSwitcher(store: store)
+                            if store.accounts.count > 1 {
+                                AccountSwitcher(store: store)
+                                    .frame(maxWidth: 200)
+                            }
                             Button {
                                 store.sync()
                             } label: {
@@ -168,7 +176,7 @@ struct DashboardView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(uiText("额度走势", "Quota trend", language))
                                         .font(.headline)
-                                    Text(uiText("当前窗口的实测用量和配速", "Observed usage and expected pace for the current window", language))
+                                    Text(uiText("实测用量与配速参考", "Observed usage and expected pace", language))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -199,7 +207,7 @@ struct DashboardView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(20)
+                        .padding(AppSpacing.cardInset)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
 
@@ -209,21 +217,21 @@ struct DashboardView: View {
                         TokenDiagnosticsSection(store: store)
                     }
                     .frame(maxWidth: 860)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 18)
+                    .padding(.horizontal, AppSpacing.windowInset)
+                    .padding(.vertical, AppSpacing.verticalInset)
                     .frame(maxWidth: .infinity)
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
             } else {
-                VStack(spacing: 14) {
-                    ContentUnavailableView(
-                        uiText("暂无账号", "No accounts", language),
-                        systemImage: "person.crop.circle.badge.plus",
-                        description: Text(uiText("前往设置添加 ChatGPT 账号。", "Open Settings to add a ChatGPT account.", language))
-                    )
+                ContentUnavailableView {
+                    Label(uiText("暂无账号", "No accounts", language), systemImage: "person.crop.circle.badge.plus")
+                } description: {
+                    Text(uiText("前往设置添加 ChatGPT 账号。", "Open Settings to add a ChatGPT account.", language))
+                } actions: {
                     Button(uiText("打开设置", "Open Settings", language)) { openWindow(id: "settings") }
                         .buttonStyle(.borderedProminent)
                 }
+                .padding(AppSpacing.windowInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -255,6 +263,8 @@ struct AccountSwitcher: View {
             HStack(spacing: 7) {
                 Image(systemName: "person.crop.circle")
                 Text(store.selectedAccount?.displayName ?? uiText("选择账号", "Choose account", language))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.bold))
             }
@@ -277,9 +287,14 @@ struct UsageSummaryHero: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account.displayName)
                         .font(.title.bold())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     Text(account.email)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(account.email)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 5) {
@@ -306,7 +321,7 @@ struct UsageSummaryHero: View {
                 Spacer()
             }
         }
-        .padding(22)
+        .padding(AppSpacing.cardInset)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
     }
@@ -675,19 +690,21 @@ struct OAuthAddAccountSheet: View {
             Text(uiText("添加 ChatGPT 账号", "Add ChatGPT account", language))
                 .font(.title2.bold())
             Label {
-                Text(uiText("通过官方 OAuth 登录。应用会读取登录返回的邮箱、套餐和用量，不要求你填写邮箱、套餐或 Token。", "Sign in with official OAuth. The app reads the returned email, plan and usage. No email, plan or token fields are required.", language))
+                Text(uiText("在浏览器中登录 ChatGPT，授权 GPT Usage 读取邮箱、订阅套餐和用量。", "Sign in to ChatGPT in your browser to share your email, plan and usage with GPT Usage.", language))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "person.badge.key.fill")
                     .foregroundStyle(.blue)
             }
-            Text(uiText("登录成功后，账号只会加入 GPT Usage 的本地账号列表，不会切换 ChatGPT 官方网页或桌面端会话。", "After sign-in, the account is added only to GPT Usage's local account list. It does not switch the official ChatGPT web or desktop session.", language))
+            Text(uiText("在 GPT Usage 内切换账号不会切换 ChatGPT 网页或桌面端的账号。", "Switching accounts in GPT Usage leaves ChatGPT on the web and desktop unchanged.", language))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button(uiText("取消", "Cancel", language)) { store.showingAddAccount = false }
-                Button(uiText("使用 OAuth 登录", "Sign in with OAuth", language)) {
+                Button(uiText("在浏览器中登录", "Sign In with Browser", language)) {
                     store.showingAddAccount = false
                     store.connectChatGPT()
                 }
@@ -695,8 +712,8 @@ struct OAuthAddAccountSheet: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24)
-        .frame(width: 430)
+        .padding(AppSpacing.windowInset)
+        .frame(width: 448)
     }
 }
 
@@ -799,7 +816,7 @@ struct ResetOpportunityCard: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(18)
+        .padding(AppSpacing.cardInset)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
     }
@@ -819,12 +836,12 @@ struct TokenDiagnosticsSection: View {
                 Label(uiText("会话 Token 诊断", "Session token diagnostics", language), systemImage: "chart.bar.xaxis")
                     .font(.headline)
                 Spacer()
-                Text(uiText("本机 Codex telemetry", "Local Codex telemetry", language))
+                Text(uiText("本机 Codex", "Local Codex", language))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(18)
+        .padding(AppSpacing.cardInset)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
     }
@@ -844,7 +861,9 @@ struct TokenDiagnosticsContent: View {
             } else {
                 HStack(spacing: 10) {
                     TokenMetricCard(title: uiText("总 Token", "Total tokens", language), value: formatTokenCount(usage.totalTokens), tint: .blue)
-                    TokenMetricCard(title: uiText("API 等效费用", "API-equivalent", language), value: usage.estimatedAPICostUSD.map(formatCost) ?? "—", tint: .green)
+                    if store.showAPICostEstimate {
+                        TokenMetricCard(title: uiText("API 等效费用", "API-equivalent", language), value: usage.estimatedAPICostUSD.map(formatCost) ?? "—", tint: .green)
+                    }
                 }
                 HStack(spacing: 10) {
                     TokenMetricCard(title: uiText("输入", "Input", language), value: formatTokenCount(usage.inputTokens), tint: .purple)
@@ -891,7 +910,7 @@ struct ModelUsageRow: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
         }
-        .padding(11)
+        .padding(14)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
     }
 }
@@ -958,15 +977,17 @@ struct UsageHistoryChart: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let inset: CGFloat = 24
+            let inset: CGFloat = 36
             let chartRect = CGRect(
                 x: inset,
                 y: 10,
-                width: max(1, proxy.size.width - inset * 2),
+                width: max(1, proxy.size.width - inset - 8),
                 height: max(1, proxy.size.height - 34)
             )
-            let firstDate = scope == .current ? resetDate.addingTimeInterval(-windowSeconds) : (actualPoints.first?.date ?? resetDate.addingTimeInterval(-windowSeconds))
-            let lastDate = max(resetDate, actualPoints.last?.date ?? resetDate)
+            let points = actualPoints
+            let forecast = showForecast ? usageForecast(account: account, scope: scope) : nil
+            let firstDate = scope == .current ? resetDate.addingTimeInterval(-windowSeconds) : (points.first?.date ?? resetDate.addingTimeInterval(-windowSeconds))
+            let lastDate = max(resetDate, points.last?.date ?? resetDate)
             let totalInterval = max(lastDate.timeIntervalSince(firstDate), 1)
 
             ZStack(alignment: .topLeading) {
@@ -994,9 +1015,9 @@ struct UsageHistoryChart: View {
                         return path
                     }
 
-                    if actualPoints.count >= 2 {
-                        context.stroke(path(for: actualPoints), with: .color(.blue), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    } else if let only = actualPoints.first {
+                    if points.count >= 2 {
+                        context.stroke(path(for: points), with: .color(.blue), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                    } else if let only = points.first {
                         let p = point(only)
                         context.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(.blue))
                     }
@@ -1005,22 +1026,8 @@ struct UsageHistoryChart: View {
                     let expectedEnd = SeriesPoint(date: resetDate, value: 100)
                     context.stroke(path(for: [expectedStart, expectedEnd]), with: .color(.secondary.opacity(0.8)), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
 
-                    if showForecast, let last = actualPoints.last {
-                        let recent = Array(actualPoints.suffix(min(actualPoints.count, 12)))
-                        let meanTime = recent.map { $0.date.timeIntervalSinceReferenceDate }.reduce(0, +) / Double(recent.count)
-                        let meanValue = recent.map(\.value).reduce(0, +) / Double(recent.count)
-                        let denominator = recent.reduce(0) { partial, point in
-                            partial + pow(point.date.timeIntervalSinceReferenceDate - meanTime, 2)
-                        }
-                        let numerator = recent.reduce(0) { partial, point in
-                            partial + (point.date.timeIntervalSinceReferenceDate - meanTime) * (point.value - meanValue)
-                        }
-                        let regressionRate = denominator > 0 ? numerator / denominator : 0
-                        let elapsed = max(last.date.timeIntervalSince(firstDate), windowSeconds * 0.05)
-                        let baselineRate = max(last.value, 0) / elapsed
-                        let rate = regressionRate > 0 ? regressionRate : baselineRate
-                        let forecastValue = min(max(last.value + rate * max(resetDate.timeIntervalSince(last.date), 0), last.value), 100)
-                        let end = SeriesPoint(date: resetDate, value: forecastValue)
+                    if let forecast, let last = points.last, forecast.lineEndDate > last.date {
+                        let end = SeriesPoint(date: forecast.lineEndDate, value: forecast.endPercent)
                         context.stroke(path(for: [last, end]), with: .color(.purple), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
                     }
                 }
@@ -1034,21 +1041,26 @@ struct UsageHistoryChart: View {
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .frame(height: chartRect.height)
+                .frame(height: chartRect.height + 12)
                 .offset(x: 0, y: chartRect.minY - 6)
             }
             .overlay(alignment: .bottomLeading) {
-                Text(firstDate.formatted(date: .abbreviated, time: .shortened))
+                Text(axisLabel(firstDate))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             .overlay(alignment: .bottomTrailing) {
-                Text(resetDate.formatted(date: .abbreviated, time: .shortened))
+                Text(axisLabel(resetDate))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
         .accessibilityLabel(uiText("额度用量曲线", "Quota usage chart", language))
+    }
+
+    private func axisLabel(_ date: Date) -> String {
+        let locale = Locale(identifier: language.usesChinese ? "zh_CN" : "en_US")
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute().locale(locale))
     }
 
     private func windowID(resetDate: Date, seconds: Double) -> String {
@@ -1101,9 +1113,11 @@ struct TokenMetricCard: View {
             Text(value)
                 .font(.system(.body, design: .rounded).weight(.semibold))
                 .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(14)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
     }
 }
@@ -1135,6 +1149,8 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .contentMargins(.top, 14, for: .scrollContent)
+            .navigationSplitViewColumnWidth(min: 160, ideal: 172, max: 210)
             .navigationTitle(uiText("设置", "Settings", language))
         } detail: {
             Group {
@@ -1160,14 +1176,15 @@ struct AccountSettingsView: View {
     @Environment(\.appLanguage) private var language
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(uiText("ChatGPT 账号", "ChatGPT accounts", language))
                         .font(.title2.bold())
-                    Text(uiText("添加、切换和管理 GPT Usage 的本地账号", "Add, switch and manage local GPT Usage accounts", language))
+                    Text(uiText("切换账号只影响 GPT Usage。", "Account switching only affects GPT Usage.", language))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Button {
@@ -1176,13 +1193,14 @@ struct AccountSettingsView: View {
                     Label(uiText("添加账号", "Add account", language), systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
+                .fixedSize()
             }
 
             if store.accounts.isEmpty {
                 ContentUnavailableView(
                     uiText("暂无账号", "No accounts", language),
                     systemImage: "person.crop.circle.badge.plus",
-                    description: Text(uiText("使用 OAuth 登录 ChatGPT。", "Sign in to ChatGPT with OAuth.", language))
+                    description: Text(uiText("添加账号后即可查看额度和使用趋势。", "Add an account to see your remaining allowance and usage trends.", language))
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1192,9 +1210,12 @@ struct AccountSettingsView: View {
                     }
                 }
                 .listStyle(.inset)
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
+        .padding(.horizontal, AppSpacing.windowInset)
+        .padding(.vertical, AppSpacing.verticalInset)
         .sheet(isPresented: $store.showingAddAccount) {
             OAuthAddAccountSheet(store: store)
         }
@@ -1230,7 +1251,8 @@ struct AccountSettingsRow: View {
                 }
                 .buttonStyle(.bordered)
             }
-            .padding(.top, 8)
+            .toggleStyle(.switch)
+            .padding(.vertical, 10)
         } label: {
             HStack(spacing: 10) {
                 Circle()
@@ -1239,19 +1261,36 @@ struct AccountSettingsRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.displayName)
                         .font(.body.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     Text("\(account.email) · \(account.plan)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(account.email)
                 }
                 Spacer()
                 if store.selectedAccountID == account.id {
                     Text(uiText("当前", "Current", language))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.blue)
+                        .fixedSize()
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 10)
+    }
+}
+
+private extension View {
+    func settingsForm() -> some View {
+        // Grouped forms already inset their sections by 20 pt on macOS.
+        formStyle(.grouped)
+            .contentMargins(.horizontal, AppSpacing.windowInset - 20, for: .scrollContent)
+            .contentMargins(.vertical, AppSpacing.verticalInset - 20, for: .scrollContent)
+            .scrollIndicators(.never)
     }
 }
 
@@ -1276,7 +1315,7 @@ struct MenuBarSettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
     }
 }
 
@@ -1336,8 +1375,13 @@ struct AutomationSettingsView: View {
                 ForEach(store.accounts) { account in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(account.displayName)
-                            Text(account.email).font(.caption).foregroundStyle(.secondary)
+                            Text(account.displayName).lineLimit(1)
+                            Text(account.email)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(account.email)
                         }
                         Spacer()
                         Toggle("", isOn: Binding(
@@ -1350,7 +1394,7 @@ struct AutomationSettingsView: View {
                 Button(uiText("打开官方 Usage", "Open official Usage", language)) { openUsageSettings() }
             }
         }
-        .formStyle(.grouped)
+        .settingsForm()
     }
 }
 
@@ -1369,8 +1413,9 @@ struct GeneralSettingsView: View {
                 Toggle(uiText("记录用量历史", "Record usage history", language), isOn: $store.historyRecordingEnabled)
                 Toggle(uiText("显示 API 等效费用估算", "Show API-equivalent estimate", language), isOn: $store.showAPICostEstimate)
             }
+            UpdateSettingsSection()
         }
-        .formStyle(.grouped)
+        .settingsForm()
     }
 }
 
@@ -1394,10 +1439,15 @@ struct UsageForecastResult {
         return exhaustionDate < resetDate.addingTimeInterval(-60)
     }
 
+    var lineEndDate: Date {
+        if exhaustsBeforeReset, let exhaustionDate { return exhaustionDate }
+        return resetDate
+    }
+
     func summary(language: AppLanguage) -> String {
         if let exhaustionDate, exhaustsBeforeReset {
             let date = formatForecastDate(exhaustionDate, language: language)
-            return language.usesChinese ? "预计用完 \(date)" : "Runs out \(date)"
+            return language.usesChinese ? "预计用完时间 \(date)" : "Runs out \(date)"
         }
         let remaining = Int(max(0, 100 - endPercent).rounded())
         return language.usesChinese ? "周期结束时剩余 \(remaining)%" : "\(remaining)% remaining at reset"

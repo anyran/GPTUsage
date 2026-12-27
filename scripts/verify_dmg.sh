@@ -25,9 +25,18 @@ mounted=1
 APP_PATH="$MOUNT_POINT/GPT Usage.app"
 codesign --verify --deep --strict "$APP_PATH"
 lipo -verify_arch arm64 "$APP_PATH/Contents/MacOS/gptusage"
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+PLIST="$APP_PATH/Contents/Info.plist"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+# The in-app updater accepts only this app identity, asset name and size.
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" != com.msoox.gptusage ||
+      "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")" != gptusage ||
+      "${DMG_PATH:t}" != "GPT-Usage-$VERSION.dmg" ]] ||
+   (( $(stat -f %z "$DMG_PATH") > 64 * 1024 * 1024 )); then
+  print -u2 "Installer does not match the in-app updater requirements"
+  exit 1
+fi
 if [[ -n "${RELEASE_TAG:-}" ]]; then
-  if [[ "v$VERSION" != "$RELEASE_TAG" || "${DMG_PATH:t}" != "GPT-Usage-$VERSION.dmg" ]]; then
+  if [[ "v$VERSION" != "$RELEASE_TAG" ]]; then
     print -u2 "Mounted version $VERSION and installer filename must match $RELEASE_TAG"
     exit 1
   fi
