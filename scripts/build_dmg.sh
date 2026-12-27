@@ -8,6 +8,16 @@ APP_NAME="gptusage"
 DISPLAY_NAME="GPT Usage"
 DMG_BASENAME="GPT-Usage"
 CONFIGURATION="${CONFIGURATION:-Release}"
+RELEASE_TAG="${RELEASE_TAG:-}"
+typeset -a version_settings=()
+if [[ -n "$RELEASE_TAG" ]]; then
+  tag_pattern='^v[0-9]+\.[0-9]+(\.[0-9]+)?$'
+  if [[ ! "$RELEASE_TAG" =~ $tag_pattern || "$CONFIGURATION" != Release ]]; then
+    print -u2 "Release builds require configuration Release and a tag like v1.1 or v1.1.1"
+    exit 2
+  fi
+  version_settings+=("MARKETING_VERSION=${RELEASE_TAG#v}")
+fi
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gptusage-dmg.XXXXXXXX")"
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$WORK_DIR/DerivedData}"
@@ -26,6 +36,7 @@ xcodebuild \
   ARCHS=arm64 \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
+  "${version_settings[@]}" \
   build
 
 APP_PATH="$DERIVED_DATA_PATH/Build/Products/$CONFIGURATION/$APP_NAME.app"
@@ -36,6 +47,10 @@ fi
 
 INFO_PLIST="$APP_PATH/Contents/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")"
+if [[ -n "$RELEASE_TAG" && "v$VERSION" != "$RELEASE_TAG" ]]; then
+  print -u2 "Built app version $VERSION does not match $RELEASE_TAG"
+  exit 1
+fi
 DMG_PATH="$DIST_PATH/${DMG_BASENAME}-${VERSION}.dmg"
 TEMP_DMG="$WORK_DIR/installer.dmg"
 

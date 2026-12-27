@@ -25,6 +25,14 @@ mounted=1
 APP_PATH="$MOUNT_POINT/GPT Usage.app"
 codesign --verify --deep --strict "$APP_PATH"
 lipo -verify_arch arm64 "$APP_PATH/Contents/MacOS/gptusage"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+if [[ -n "${RELEASE_TAG:-}" ]]; then
+  if [[ "v$VERSION" != "$RELEASE_TAG" || "${DMG_PATH:t}" != "GPT-Usage-$VERSION.dmg" ]]; then
+    print -u2 "Mounted version $VERSION and installer filename must match $RELEASE_TAG"
+    exit 1
+  fi
+  print "Verified release version $RELEASE_TAG in the mounted app"
+fi
 [[ -s "$MOUNT_POINT/.DS_Store" && -s "$MOUNT_POINT/.background/install.png" ]] || {
   print -u2 "Installer layout or background is missing"
   exit 1

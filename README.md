@@ -4,6 +4,8 @@
 
 GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 
+从 [GitHub Releases 下载最新版](https://github.com/anyran/GPTUsage/releases/latest)。适用于 Apple 芯片 Mac 和 macOS 14 或更高版本。打开 DMG，将 **GPT Usage** 拖入 **Applications**。当前版本使用 ad-hoc 签名，尚未通过 Apple 公证。
+
 ## 当前功能
 
 - 状态栏图标显示当前账号实际返回窗口的用量百分比
@@ -21,7 +23,7 @@ GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 - 只读解析 Codex 本地 telemetry 中已有的 Token 统计
 - 按 Codex telemetry 的 `model` 字段分别统计每个请求模型的 Token、事件数和费用
 - 使用公开 API 标准短上下文价格计算等效费用估算
-- 可选的额度预热，每天设置三个时间点，按账号独立启用
+- 可按账号选择是否参与额度预热，自行添加或移除每天的预热时间
 - 预热只使用本机 telemetry 已观测到的实际请求模型，无法确认模型时跳过，不默认使用虚构模型
 - 读取重置机会的只读状态。命中周额度耗尽或到期前 30 分钟规则时，打开官方 Usage 页面等待用户确认
 
@@ -31,13 +33,13 @@ GPT Usage 是一个常驻 macOS 状态栏的 ChatGPT 用量指示器。
 
 窗口会按账号实际返回的数据选择。Plus 显示五小时和每周窗口，Pro 只显示每周窗口。应用不会给 Pro 账号补造五小时重置时间。
 
-请求安全边界保持在只读范围。应用只发送用量查询和 OAuth 登录交换。预热是明确关闭的可选真实请求，会在执行前提醒可能消耗额度。应用不拦截或改写 Codex 的请求，不模拟 Codex 的 User-Agent，不提交对话内容，也不执行聊天、账号设置或额度变更操作。Token 统计只读取 Codex 已经写入 `~/.codex/sessions/**/*.jsonl` 的根会话记录，不写入 Codex 文件。读取时只接受 `thread_source=user` 的会话，因此不会把子代理的模型混入当前账号统计。
+应用通过 OAuth 登录并查询用量，不拦截或改写 Codex 的请求，不模拟 Codex 的 User-Agent。可选的额度预热会发送真实请求，默认关闭。Token 统计只读取 Codex 已经写入 `~/.codex/sessions/**/*.jsonl` 的根会话记录，不写入 Codex 文件。读取时只接受 `thread_source=user` 的会话，因此不会把子代理的模型混入当前账号统计。
 
 应用没有启用 App Sandbox，这是为了读取现有 Codex 登录缓存。DMG 是未公证的 arm64 构建，应用包使用 ad-hoc 本地签名，首次打开时可能需要在系统设置中允许打开。
 
 ## 额度预热
 
-预热默认关闭。打开后，应用仅在保持运行时检查三个时间点，并通过 ChatGPT 登录使用的 Codex Responses 路由发送一个最小请求。每次发送都会消耗订阅额度，因此不保证适合所有账号，也不会在后台创建 LaunchAgent。预热只会使用当前本机 telemetry 记录过的实际模型，无法确认模型时跳过。预热失败会显示在控制面板，应用不会自动重试同一个时间点。
+预热默认关闭。为有五小时窗口的账号启用预热并添加每日时间后，应用会在运行时检查计划，通过 Codex Responses 路由发送一个最小请求。每次发送都会消耗订阅额度。没有计划时间、只有周窗口或无法确认本机记录过的请求模型时，应用会跳过预热。
 
 ## 限额重置机会
 
@@ -47,7 +49,7 @@ ChatGPT 的预存重置机会属于账户权益。官方文档目前只说明在
 
 使用安装了 Xcode 27 和 Python 3 的 Apple Silicon Mac。应用最低支持 macOS 14。首次构建前，请打开 Xcode 完成组件安装。
 
-每次推送或提交拉取请求都会触发 [GitHub Actions](https://github.com/anyran/GPTUsage/actions/workflows/ci.yml)。也可以在 Actions 中选择 **Run workflow**，或在此仓库内执行 `gh workflow run ci.yml --ref main`。
+每次推送分支或提交拉取请求都会触发 [GitHub Actions](https://github.com/anyran/GPTUsage/actions/workflows/ci.yml)。也可以在 Actions 中选择 **Run workflow**，或在此仓库内执行 `gh workflow run ci.yml --ref main`。这些运行只做验证，不会发布 Release。
 
 只运行离线单元测试时执行以下命令。测试宿主不加载本机账号、不启动预热或自动刷新。脚本会核对 Xcode 的测试结果，未执行测试、失败或跳过测试都会使检查失败。
 
@@ -61,13 +63,30 @@ ChatGPT 的预存重置机会属于账户权益。官方文档目前只说明在
 zsh scripts/build_dmg.sh
 ```
 
-产物位于 `dist/GPT-Usage-1.1.dmg`。打开 DMG 后，将 `GPT Usage.app` 拖入 `Applications` 文件夹完成安装。
+产物位于 `dist/GPT-Usage-<版本号>.dmg`。普通构建使用 Xcode 工程中的营销版本号。
 
-以下命令在本地执行与 CI 相同的检查。它会运行单元测试、构建 Release DMG，并在独立挂载点验证镜像完整性、应用签名、arm64 架构、安装背景、Applications 链接和应用包中的常见凭据或示例数据。CI 使用临时签名，不上传安装包，也不提交 Apple 公证。
+以下命令在本地执行与 CI 相同的检查。它会运行单元测试、构建 Release DMG，并在独立挂载点验证镜像完整性、应用签名、arm64 架构、安装背景、Applications 链接和应用包中的常见凭据或示例数据。
 
 ```sh
 zsh scripts/release_check.sh
 ```
+
+## 发布 GitHub Release
+
+将新的 `v主版本.次版本` 或 `v主版本.次版本.补丁版本` 标签推送到 GitHub 即可发布。例如，在准备好下一个版本的提交上执行以下命令。
+
+```sh
+git tag -a v1.2 -m "GPT Usage v1.2"
+git push origin refs/tags/v1.2
+```
+
+工作流使用标签设置本次构建的应用版本和 DMG 文件名，不修改工程文件。可在打标签前将本版更新说明提交到 `docs/releases/v1.2.md`。若没有该文件，发布页仍会包含下载链接、安装说明和校验方法。
+
+测试、构建和挂载验证全部通过后，独立的发布任务会核对标签指向的提交和文件校验值，再创建公开 Release，附上 DMG 与同名 `.sha256` 文件。工作流不会覆盖已有 Release 或草稿。下载两个文件后，在同一目录运行 `shasum -a 256 -c GPT-Usage-1.2.dmg.sha256`，请按实际版本替换文件名。
+
+### Developer ID 签名与公证
+
+自动发布流程使用 ad-hoc 签名，不调用 Apple 公证服务。
 
 正式签名和公证需要本机安装 Developer ID Application 证书，并在 Keychain 中保存 Notarytool 凭据。完成准备后执行下面的命令。
 
@@ -87,7 +106,7 @@ zsh scripts/notarize_dmg.sh
 
 ## 隐私和发布说明
 
-仓库源码和 DMG 不包含 ChatGPT 账号、OAuth Token、用量快照、Codex 会话文件或本机用户设置。账号凭据只在运行应用的 Mac 上保存到 Keychain，状态和历史快照保存在该用户的本地偏好设置中。`dist/`、`.DS_Store`、Xcode 用户状态和本地构建目录已加入 `.gitignore`，DMG 建议作为 GitHub Release 附件发布，而不是提交到源码仓库。
+仓库源码和 DMG 不包含真实的 ChatGPT 账号、OAuth Token、用量快照、Codex 会话文件或本机用户设置。账号凭据只在运行应用的 Mac 上保存到 Keychain，状态和历史快照保存在该用户的本地偏好设置中。`dist/`、`.DS_Store`、Xcode 用户状态和本地构建目录已加入 `.gitignore`，DMG 通过 GitHub Release 分发。
 
 仓库已附带 MIT 许可证。正式面向用户发布时仍应使用开发者证书签名并完成 Apple 公证。当前示例构建是 arm64 的 ad-hoc 签名版本，适合测试和内部分发。
 
