@@ -13,21 +13,6 @@ enum CodexLoginStatus: Equatable {
     }
 }
 
-/// Observe just the metadata of one file, including the inode so that an
-/// atomic replacement is detected even with identical size and modification time.
-struct CodexFileStamp: Equatable {
-    let number: UInt64
-    let size: UInt64
-    let modified: Date
-
-    static func read(_ file: URL) -> Self? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
-              let modified = attributes[.modificationDate] as? Date else { return nil }
-        return Self(number: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0,
-                    size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0, modified: modified)
-    }
-}
-
 @MainActor
 final class CodexLoginWatcher {
     private var task: Task<Void, Never>?

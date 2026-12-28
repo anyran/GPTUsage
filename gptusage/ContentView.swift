@@ -139,7 +139,7 @@ struct DashboardView: View {
     @State private var page: DashboardPage = .overview
 
     private enum DashboardPage: Hashable {
-        case overview, accounts
+        case overview, accounts, calendar
     }
 
     var body: some View {
@@ -148,6 +148,7 @@ struct DashboardView: View {
                 Picker(uiText("视图", "View", language), selection: $page) {
                     Text(uiText("用量概览", "Overview", language)).tag(DashboardPage.overview)
                     Text(uiText("全部账号", "All accounts", language)).tag(DashboardPage.accounts)
+                    Text(uiText("用量日历", "Calendar", language)).tag(DashboardPage.calendar)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -166,7 +167,9 @@ struct DashboardView: View {
             .padding(.horizontal, AppSpacing.windowInset)
             .padding(.vertical, 14)
             Divider()
-            if store.accounts.isEmpty {
+            if page == .calendar {
+                UsageCalendarView(store: store)
+            } else if store.accounts.isEmpty {
                 emptyState
             } else if page == .accounts {
                 AccountComparisonView(store: store) { account in
@@ -1481,13 +1484,13 @@ struct GeneralSettingsView: View {
     }
 }
 
-private func formatTokenCount(_ value: Int64) -> String {
+func formatTokenCount(_ value: Int64) -> String {
     if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
     if value >= 1_000 { return String(format: "%.1fK", Double(value) / 1_000) }
     return NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
 }
 
-private func formatCost(_ value: Double) -> String {
+func formatCost(_ value: Double) -> String {
     String(format: "$%.4f", value)
 }
 

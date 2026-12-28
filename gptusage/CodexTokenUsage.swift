@@ -1,6 +1,6 @@
 import Foundation
 
-struct CodexTokenUsage: Codable, Equatable {
+nonisolated struct CodexTokenUsage: Codable, Equatable {
     var inputTokens: Int64 = 0
     var cachedInputTokens: Int64 = 0
     var cacheWriteInputTokens: Int64 = 0
@@ -30,11 +30,17 @@ struct CodexTokenUsage: Codable, Equatable {
         totalTokens += delta.totalTokens
         eventCount += delta.eventCount
         if delta.eventCount > 0 {
-            let model = delta.lastModel ?? "unknown"
-            lastModel = model
-            var modelTotals = byModel[model] ?? CodexModelTokenUsage()
-            modelTotals.add(delta)
-            byModel[model] = modelTotals
+            if (delta.lastEventAt ?? .distantPast) >= (lastEventAt ?? .distantPast) {
+                lastModel = delta.lastModel ?? "unknown"
+            }
+            if delta.byModel.isEmpty {
+                let model = delta.lastModel ?? "unknown"
+                byModel[model, default: CodexModelTokenUsage()].add(delta)
+            } else {
+                for (model, totals) in delta.byModel {
+                    byModel[model, default: CodexModelTokenUsage()].merge(totals)
+                }
+            }
         }
         if let value = delta.firstTokenLatencyMilliseconds {
             let incomingCount = max(delta.firstTokenLatencySampleCount, 1)
@@ -90,7 +96,7 @@ struct CodexTokenUsage: Codable, Equatable {
     }
 }
 
-struct CodexModelTokenUsage: Codable, Equatable {
+nonisolated struct CodexModelTokenUsage: Codable, Equatable {
     var inputTokens: Int64 = 0
     var cachedInputTokens: Int64 = 0
     var cacheWriteInputTokens: Int64 = 0
@@ -128,6 +134,15 @@ struct CodexModelTokenUsage: Codable, Equatable {
         eventCount += usage.eventCount
     }
 
+    mutating func merge(_ totals: Self) {
+        inputTokens += totals.inputTokens
+        cachedInputTokens += totals.cachedInputTokens
+        cacheWriteInputTokens += totals.cacheWriteInputTokens
+        nonCachedInputTokens += totals.nonCachedInputTokens
+        outputTokens += totals.outputTokens
+        eventCount += totals.eventCount
+    }
+
     var totalTokens: Int64 {
         inputTokens + outputTokens
     }
@@ -138,7 +153,7 @@ struct CodexModelTokenUsage: Codable, Equatable {
     }
 }
 
-struct CodexModelUsageSummary: Identifiable, Equatable {
+nonisolated struct CodexModelUsageSummary: Identifiable, Equatable {
     let model: String
     let usage: CodexModelTokenUsage
 
@@ -153,7 +168,7 @@ struct CodexModelUsageSummary: Identifiable, Equatable {
     }
 }
 
-private struct CodexAPIPricing {
+private nonisolated struct CodexAPIPricing {
     let inputPerMillion: Double
     let cachedInputPerMillion: Double
     let cacheWritePerMillion: Double
@@ -177,12 +192,52 @@ private struct CodexAPIPricing {
     }
 }
 
-struct CodexTokenScanResult {
-    let delta: CodexTokenUsage
-    let latestRowID: Int64
+/// Observe just the metadata of one file, including the inode so that an
+/// atomic replacement is detected even with identical size and modification time.
+nonisolated struct CodexFileStamp: Equatable {
+    let number: UInt64
+    let size: UInt64
+    let modified: Date
+
+    static func read(_ file: URL) -> Self? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return Self(number: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0,
+                    size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0, modified: modified)
+    }
 }
 
-struct CodexTokenUsageReader {
+nonisolated struct CodexTokenScanResult {
+    let delta: CodexTokenUsage
+    let latestRowID: Int64
+    let days: [Date: CodexTokenUsage]
+}
+
+private nonisolated struct SessionTotals {
+    var total = CodexTokenUsage()
+    var days: [Date: CodexTokenUsage] = [:]
+}
+
+/// Only aggregate counts are cached. No JSONL lines, prompts or assistant text.
+nonisolated struct CodexTokenCache {
+    fileprivate var entries: [URL: (stamp: CodexFileStamp, totals: SessionTotals)] = [:]
+    fileprivate var calendar: Calendar?
+    private(set) var filesRead = 0
+    fileprivate mutating func didReadFile() { filesRead += 1 }
+}
+
+actor CodexTokenIndex {
+    private let reader: CodexTokenUsageReader
+    private var cache = CodexTokenCache()
+
+    init(reader: CodexTokenUsageReader = CodexTokenUsageReader()) { self.reader = reader }
+
+    func scan(since rowID: Int64) -> CodexTokenScanResult? {
+        reader.scan(since: rowID, calendar: .current, cache: &cache)
+    }
+}
+
+nonisolated struct CodexTokenUsageReader {
     private let sessionsDirectories: [URL]
 
     nonisolated init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -193,65 +248,96 @@ struct CodexTokenUsageReader {
         ]
     }
 
-    nonisolated func scan(since rowID: Int64) -> CodexTokenScanResult? {
-        // Codex's SQLite telemetry also contains child-agent events. Those rows do
-        // not carry a reliable root-thread marker, so reading them can attribute a
-        // subagent model (for example Luna) to the user's Astra session. The JSONL
-        // session stream has an explicit `thread_source` and `thread_id`, which is
-        // the authoritative local source used here.
-        let files = sessionFiles()
-        guard !files.isEmpty else {
-            return nil
-        }
+    func scan(since rowID: Int64, calendar: Calendar = .current) -> CodexTokenScanResult? {
+        var cache = CodexTokenCache()
+        return scan(since: rowID, calendar: calendar, cache: &cache)
+    }
 
+    func scan(since rowID: Int64, calendar: Calendar, cache: inout CodexTokenCache) -> CodexTokenScanResult? {
+        // A time-zone change can move an event to another local day.
+        if cache.calendar != calendar {
+            cache.entries.removeAll()
+            cache.calendar = calendar
+        }
+        let files = sessionFiles()
+        let present = Set(files)
+        cache.entries = cache.entries.filter { present.contains($0.key) }
+        guard !files.isEmpty else { return nil }
+
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
         var total = CodexTokenUsage()
+        var days: [Date: CodexTokenUsage] = [:]
+        for file in files {
+            guard let stamp = CodexFileStamp.read(file) else { continue }
+            let totals: SessionTotals
+            if let saved = cache.entries[file], saved.stamp == stamp {
+                totals = saved.totals
+            } else {
+                cache.didReadFile()
+                guard let parsed = parse(file, calendar: calendar, fractional: fractional, plain: plain) else { continue }
+                totals = parsed
+                cache.entries[file] = (stamp, parsed)
+            }
+            total.add(totals.total)
+            for (day, usage) in totals.days { days[day, default: CodexTokenUsage()].add(usage) }
+        }
+        return CodexTokenScanResult(delta: total, latestRowID: rowID, days: days)
+    }
+
+    private func parse(_ file: URL, calendar: Calendar, fractional: ISO8601DateFormatter,
+                       plain: ISO8601DateFormatter) -> SessionTotals? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        let lines = data.split(separator: 10)
+        // Only root sessions have a reliable user-thread marker.
+        guard let firstLine = lines.first,
+              let firstObject = jsonObject(from: firstLine),
+              let meta = firstObject["payload"] as? [String: Any],
+              meta["thread_source"] as? String == "user"
+        else { return SessionTotals() }
+
+        var result = SessionTotals()
         var turnOutputTokens: [String: Int64] = [:]
         var timingByTurn: [String: (ttft: Double, duration: Double)] = [:]
 
-        for file in files {
-            guard let data = try? Data(contentsOf: file),
-                  let text = String(data: data, encoding: .utf8)
+        for line in lines.dropFirst() {
+            guard let object = jsonObject(from: line),
+                  let type = object["type"] as? String,
+                  let payload = object["payload"] as? [String: Any]
             else { continue }
 
-            let lines = text.split(whereSeparator: \.isNewline)
-            guard let firstLine = lines.first,
-                  let firstObject = jsonObject(from: String(firstLine)),
-                  let meta = firstObject["payload"] as? [String: Any],
-                  meta["thread_source"] as? String == "user"
-            else { continue }
-
-            for line in lines {
-                guard let object = jsonObject(from: String(line)),
-                      let type = object["type"] as? String,
-                      let payload = object["payload"] as? [String: Any]
-                else { continue }
-
-                if type == "token_usage_record" {
-                    let usage = payload["usage"] as? [String: Any] ?? [:]
-                    var event = CodexTokenUsage()
-                    event.inputTokens = integerValue(usage["input_tokens"])
-                    event.cachedInputTokens = integerValue(usage["cached_input_tokens"])
-                    event.cacheWriteInputTokens = integerValue(usage["cache_write_input_tokens"])
-                    event.nonCachedInputTokens = max(0, event.inputTokens - event.cachedInputTokens - event.cacheWriteInputTokens)
-                    event.outputTokens = integerValue(usage["output_tokens"])
-                    event.reasoningOutputTokens = integerValue(usage["reasoning_output_tokens"])
-                    event.totalTokens = integerValue(usage["total_tokens"])
-                    event.lastModel = payload["model"] as? String
-                    event.eventCount = 1
-                    event.lastEventAt = parseTimestamp(object["timestamp"] as? String)
-                    total.add(event)
-
-                    if let turnID = payload["turn_id"] as? String {
-                        turnOutputTokens[turnID, default: 0] += event.outputTokens
-                    }
-                } else if type == "event_msg",
-                          payload["type"] as? String == "task_complete",
-                          let turnID = payload["turn_id"] as? String,
-                          let ttft = doubleValue(payload["time_to_first_token_ms"]),
-                          let duration = doubleValue(payload["duration_ms"]),
-                          turnOutputTokens[turnID, default: 0] > 0 {
-                    timingByTurn[turnID] = (ttft: ttft, duration: duration)
+            if type == "token_usage_record" {
+                guard let usage = payload["usage"] as? [String: Any] else { continue }
+                var event = CodexTokenUsage()
+                event.inputTokens = integerValue(usage["input_tokens"])
+                event.cachedInputTokens = integerValue(usage["cached_input_tokens"])
+                event.cacheWriteInputTokens = integerValue(usage["cache_write_input_tokens"])
+                event.nonCachedInputTokens = max(0, event.inputTokens - event.cachedInputTokens - event.cacheWriteInputTokens)
+                event.outputTokens = integerValue(usage["output_tokens"])
+                event.reasoningOutputTokens = integerValue(usage["reasoning_output_tokens"])
+                event.totalTokens = usage["total_tokens"] == nil
+                    ? event.inputTokens + event.outputTokens : integerValue(usage["total_tokens"])
+                event.lastModel = payload["model"] as? String
+                event.eventCount = 1
+                if let text = object["timestamp"] as? String,
+                   let date = fractional.date(from: text) ?? plain.date(from: text) {
+                    event.lastEventAt = date
+                    result.days[calendar.startOfDay(for: date), default: CodexTokenUsage()].add(event)
                 }
+                result.total.add(event)
+
+                if let turnID = payload["turn_id"] as? String {
+                    turnOutputTokens[turnID, default: 0] += event.outputTokens
+                }
+            } else if type == "event_msg",
+                      payload["type"] as? String == "task_complete",
+                      let turnID = payload["turn_id"] as? String,
+                      let ttft = doubleValue(payload["time_to_first_token_ms"]),
+                      let duration = doubleValue(payload["duration_ms"]),
+                      turnOutputTokens[turnID, default: 0] > 0 {
+                timingByTurn[turnID] = (ttft: ttft, duration: duration)
             }
         }
 
@@ -265,12 +351,12 @@ struct CodexTokenUsageReader {
             durationTotal += timing.duration
         }
         if !timingByTurn.isEmpty {
-            total.firstTokenLatencyMilliseconds = ttftTotal / Double(timingByTurn.count)
-            total.firstTokenLatencySampleCount = timingByTurn.count
-            total.generationDurationMilliseconds = durationTotal
+            result.total.firstTokenLatencyMilliseconds = ttftTotal / Double(timingByTurn.count)
+            result.total.firstTokenLatencySampleCount = timingByTurn.count
+            result.total.generationDurationMilliseconds = durationTotal
         }
 
-        return CodexTokenScanResult(delta: total, latestRowID: rowID)
+        return result
     }
 
     nonisolated private func sessionFiles() -> [URL] {
@@ -289,9 +375,8 @@ struct CodexTokenUsageReader {
         return result.sorted { $0.path < $1.path }
     }
 
-    nonisolated private func jsonObject(from line: String) -> [String: Any]? {
-        guard let data = line.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
+    private func jsonObject(from line: Data) -> [String: Any]? {
+        guard let object = try? JSONSerialization.jsonObject(with: line),
               let dictionary = object as? [String: Any]
         else { return nil }
         return dictionary
@@ -310,15 +395,5 @@ struct CodexTokenUsageReader {
         if let value = value as? NSNumber { return value.doubleValue }
         if let value = value as? String { return Double(value) }
         return nil
-    }
-
-    nonisolated private func parseTimestamp(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: value)
     }
 }

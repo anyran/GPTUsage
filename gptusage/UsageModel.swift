@@ -410,6 +410,9 @@ final class UsageStore: ObservableObject {
     @Published var accountIssue: String?
     private var refreshRequested = false
     @Published private(set) var codexTokenUsage = CodexTokenUsage()
+    @Published private(set) var calendarDays: [Date: CodexTokenUsage] = [:]
+    @Published private(set) var isScanningSessions = false
+    private var hasScannedSessions = false
     @Published private(set) var prewarmStatus = ""
     @Published private(set) var resetStatus = ""
     @Published private(set) var resetCandidateAccountID: UUID? = nil
@@ -418,7 +421,7 @@ final class UsageStore: ObservableObject {
     private let defaultsKey = "usageStore.v2"
     let sessions: AccountSessions
     private let prewarmClient = ChatGPTPrewarmClient()
-    private let codexTokenReader = CodexTokenUsageReader()
+    private let codexTokenIndex = CodexTokenIndex()
     private var codexLastRowID: Int64 = 0
     private var rotationTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
@@ -1029,18 +1032,25 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    func loadCalendarIfNeeded() async {
+        guard defaults != nil, !hasScannedSessions else { return }
+        await scanCodexTokenUsage()
+    }
+
     private func scanCodexTokenUsage() async {
-        let reader = codexTokenReader
-        let rowID = codexLastRowID
-        let result = await Task.detached(priority: .utility) {
-            reader.scan(since: rowID)
-        }.value
-        guard let result else { return }
-        codexLastRowID = result.latestRowID
-        // The JSONL reader returns an idempotent snapshot. Assigning it avoids
-        // double-counting when automatic refresh runs every minute.
-        codexTokenUsage = result.delta
-        save()
+        guard !isScanningSessions else { return }
+        isScanningSessions = true
+        defer { isScanningSessions = false }
+        let result = await codexTokenIndex.scan(since: codexLastRowID)
+        hasScannedSessions = true
+        // Rebuild from current files, never append another copy of a previous scan.
+        calendarDays = result?.days ?? [:]
+        codexLastRowID = result?.latestRowID ?? 0
+        let current = result?.delta ?? CodexTokenUsage()
+        if current != codexTokenUsage {
+            codexTokenUsage = current
+            save()
+        }
     }
 
     private func windowID(resetDate: Date, seconds: Double) -> String {
