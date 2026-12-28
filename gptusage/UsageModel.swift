@@ -404,7 +404,9 @@ final class UsageStore: ObservableObject {
     @Published private(set) var syncState: LiveSyncState = .idle
     @Published private(set) var isRefreshing = false
     @Published private(set) var accountStates: [UUID: LiveSyncState] = [:]
-    @Published private(set) var codexHidden = false
+    @Published private(set) var codexStatus: CodexLoginStatus = .missing
+    var codexHidden: Bool { codexStatus == .hidden }
+    private let codexWatcher = CodexLoginWatcher()
     @Published var accountIssue: String?
     private var refreshRequested = false
     @Published private(set) var codexTokenUsage = CodexTokenUsage()
@@ -596,7 +598,14 @@ final class UsageStore: ObservableObject {
     }
 
     private func updateCodexVisibility() {
-        codexHidden = (try? sessions.reader.read()).map(sessions.isHidden) ?? false
+        do {
+            let local = try sessions.reader.read()
+            codexStatus = sessions.isHidden(local) ? .hidden : .available
+        } catch ChatGPTCredentialError.authFileMissing {
+            codexStatus = .missing
+        } catch {
+            codexStatus = .unreadable
+        }
     }
 
     func restoreCodex() {
@@ -720,7 +729,7 @@ final class UsageStore: ObservableObject {
         return account
     }
 
-    func refreshLiveUsage() async {
+    func refreshLiveUsage(scanTelemetry: Bool = true) async {
         guard defaults != nil else { return }
         guard !isRefreshing else {
             refreshRequested = true
@@ -735,7 +744,7 @@ final class UsageStore: ObservableObject {
             }
         }
         syncState = .loading
-        await scanCodexTokenUsage()
+        if scanTelemetry { await scanCodexTokenUsage() }
         guard !Task.isCancelled else { syncState = .idle; return }
         await refreshAccounts()
     }
@@ -752,8 +761,17 @@ final class UsageStore: ObservableObject {
         }
 
         let version = sessions.revision
+        let newCodexKey = available.compactMap(\.link.codexKey).first
+        let followedCodex = selectedAccount?.link?.codexKey != nil && selectedAccount?.link?.oauthKey == nil
+        let originalSelection = selectedAccountID
         pendingAccounts.removeAll { pending in !available.contains { $0.link.oauthKey == pending.id } }
-        for account in accounts {
+        for index in accounts.indices {
+            let account = accounts[index]
+            // Keep historical rows for signed-out local accounts. A linked OAuth
+            // account remains usable when the local Codex user changes.
+            if let link = account.link, link.oauthKey != nil, link.codexKey != nil, link.codexKey != newCodexKey {
+                accounts[index].link?.codexKey = nil
+            }
             accountStates[account.id] = available.contains(where: { $0.matches(account) }) ? .loading : .needsLogin
         }
         guard !available.isEmpty else {
@@ -766,7 +784,10 @@ final class UsageStore: ObservableObject {
         for session in available {
             do {
                 let snapshot = try await sessions.fetch(session)
-                apply(snapshot, session: session)
+                let account = apply(snapshot, session: session)
+                if followedCodex, session.link.codexKey != nil, selectedAccountID == originalSelection {
+                    selectedAccountID = account.id
+                }
                 didSync = true
             } catch {
                 if version != sessions.revision || Task.isCancelled {
@@ -803,7 +824,14 @@ final class UsageStore: ObservableObject {
 
     private func startAutomaticRefresh() {
         refreshTask?.cancel()
+        codexWatcher.stop()
         guard defaults != nil, automaticRefreshEnabled else { return }
+        codexWatcher.start(file: sessions.reader.fileURL) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.automaticRefreshEnabled else { return }
+                await self.refreshLiveUsage(scanTelemetry: false)
+            }
+        }
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await refreshLiveUsage()
@@ -950,8 +978,9 @@ final class UsageStore: ObservableObject {
             index = matchingIndex
             accounts[index] = account
         } else {
+            let selectNew = selectedAccount == nil || selectedAccount?.link?.oauthKey == nil
             accounts.append(account)
-            selectedAccountID = account.id
+            if selectNew { selectedAccountID = account.id }
             index = accounts.count - 1
         }
         pendingAccounts.removeAll { $0.id == link.oauthKey }

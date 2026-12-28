@@ -1183,15 +1183,23 @@ struct AccountSettingsView: View {
                 .fixedSize()
             }
 
-            if store.codexHidden {
-                HStack {
-                    Text(uiText("已隐藏本机 Codex 账号", "Local Codex account hidden", language))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(uiText("恢复导入", "Restore import", language)) { store.restoreCodex() }
+            HStack(spacing: 10) {
+                Image(systemName: "terminal").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(uiText("本机 Codex · 只读", "Local Codex · Read-only", language)).font(.callout.weight(.medium))
+                    Text(store.codexStatus.label(chinese: language.usesChinese))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.callout)
+                Spacer()
+                if store.codexHidden {
+                    Button(uiText("恢复导入", "Restore import", language)) { store.restoreCodex() }
+                } else {
+                    Button(uiText("重新读取", "Reload", language)) { store.sync() }
+                        .disabled(store.isRefreshing)
+                }
             }
+            .padding(12)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
             if case let .failed(message) = store.syncState {
                 HStack {
                     Label(message, systemImage: "exclamationmark.triangle")
@@ -1378,6 +1386,8 @@ struct AutomationSettingsView: View {
         Form {
             Section(uiText("实时同步", "Live sync", language)) {
                 Toggle(uiText("自动刷新用量", "Refresh usage automatically", language), isOn: $store.automaticRefreshEnabled)
+                Text(uiText("开启后，每分钟刷新一次用量。本机 Codex 登录文件变化时会提前同步。", "Refresh every minute and sync sooner when the local Codex sign-in file changes.", language))
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     SyncStatusBadge(state: store.syncState)
                     Spacer()
