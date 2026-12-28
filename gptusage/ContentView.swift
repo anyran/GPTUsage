@@ -136,106 +136,119 @@ struct DashboardView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var scope: UsageChartScope = .current
 
+    @State private var page: DashboardPage = .overview
+
+    private enum DashboardPage: Hashable {
+        case overview, accounts
+    }
+
     var body: some View {
-        Group {
-            if let account = store.selectedAccount {
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(uiText("用量概览", "Usage overview", language))
-                                    .font(.title2.bold())
-                                Text(uiText("当前账号的剩余额度与使用趋势", "Remaining allowance and trends", language))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if store.accounts.count > 1 {
-                                AccountSwitcher(store: store)
-                                    .frame(maxWidth: 200)
-                            }
-                            Button {
-                                store.sync()
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            .buttonStyle(.bordered)
-                            .help(uiText("刷新用量", "Refresh usage", language))
-                            Button {
-                                openWindow(id: "settings")
-                            } label: {
-                                Label(uiText("设置", "Settings", language), systemImage: "gearshape")
-                            }
-                            .buttonStyle(.bordered)
-                        }
-
-                        UsageSummaryHero(account: account, store: store)
-
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(uiText("额度走势", "Quota trend", language))
-                                        .font(.headline)
-                                    Text(uiText("实测用量与配速参考", "Observed usage and expected pace", language))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if let forecast = usageForecast(account: account, scope: scope) {
-                                    Text(forecast.summary(language: language))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(forecast.exhaustsBeforeReset ? Color.orange : Color.secondary)
-                                }
-                                Picker("", selection: $scope) {
-                                    Text(uiText("当前窗口", "Current", language)).tag(UsageChartScope.current)
-                                    Text(uiText("历史", "History", language)).tag(UsageChartScope.history)
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 150)
-                            }
-                            UsageHistoryChart(account: account, scope: scope, showForecast: !account.history.isEmpty)
-                                .frame(height: 200)
-                            HStack(spacing: 16) {
-                                ChartLegend(color: .blue, label: uiText("实际用量", "Observed", language), dashed: false)
-                                ChartLegend(color: .secondary, label: uiText("配速参考", "Expected pace", language), dashed: true)
-                                if !account.history.isEmpty {
-                                    ChartLegend(color: .purple, label: uiText("预计使用", "Projected usage", language), dashed: true)
-                                }
-                                Spacer()
-                                Text(uiText("样本", "Samples", language) + " \(account.history.count)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(AppSpacing.cardInset)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
-
-                        if account.resetOpportunity.isKnown {
-                            ResetOpportunityCard(account: account, store: store)
-                        }
-                        TokenDiagnosticsSection(store: store)
-                    }
-                    .frame(maxWidth: 860)
-                    .padding(.horizontal, AppSpacing.windowInset)
-                    .padding(.vertical, AppSpacing.verticalInset)
-                    .frame(maxWidth: .infinity)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Picker(uiText("视图", "View", language), selection: $page) {
+                    Text(uiText("用量概览", "Overview", language)).tag(DashboardPage.overview)
+                    Text(uiText("全部账号", "All accounts", language)).tag(DashboardPage.accounts)
                 }
-                .scrollIndicators(.never)
-            } else {
-                ContentUnavailableView {
-                    Label(uiText("暂无账号", "No accounts", language), systemImage: "person.crop.circle.badge.plus")
-                } description: {
-                    Text(uiText("前往设置添加 ChatGPT 账号。", "Open Settings to add a ChatGPT account.", language))
-                } actions: {
-                    Button(uiText("打开设置", "Open Settings", language)) { openWindow(id: "settings") }
-                        .buttonStyle(.borderedProminent)
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+                Spacer()
+                if page == .overview && store.accounts.count > 1 {
+                    AccountSwitcher(store: store).frame(maxWidth: 190)
                 }
-                .padding(AppSpacing.windowInset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button { store.sync() } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(store.isRefreshing)
+                    .help(uiText("刷新用量", "Refresh usage", language))
+                Button { openWindow(id: "settings") } label: {
+                    Label(uiText("设置", "Settings", language), systemImage: "gearshape")
+                }
+            }
+            .padding(.horizontal, AppSpacing.windowInset)
+            .padding(.vertical, 14)
+            Divider()
+            if store.accounts.isEmpty {
+                emptyState
+            } else if page == .accounts {
+                AccountComparisonView(store: store) { account in
+                    store.select(account)
+                    page = .overview
+                }
+            } else if let account = store.selectedAccount {
+                overview(account)
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label(uiText("暂无账号", "No accounts", language), systemImage: "person.crop.circle.badge.plus")
+        } description: {
+            Text(uiText("连接 ChatGPT 后即可查看额度和使用趋势。", "Connect ChatGPT to see remaining quota and usage trends.", language))
+        } actions: {
+            Button(uiText("连接 ChatGPT", "Connect ChatGPT", language)) { store.presentSignIn(openWindow) }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(AppSpacing.windowInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func overview(_ account: UsageAccount) -> some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 18) {
+                UsageSummaryHero(account: account, store: store)
+
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(uiText("额度走势", "Quota trend", language))
+                                .font(.headline)
+                            Text(uiText("实测用量与配速参考", "Observed usage and expected pace", language))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let forecast = usageForecast(account: account, scope: scope) {
+                            Text(forecast.summary(language: language))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(forecast.exhaustsBeforeReset ? Color.orange : Color.secondary)
+                        }
+                        Picker("", selection: $scope) {
+                            Text(uiText("当前窗口", "Current", language)).tag(UsageChartScope.current)
+                            Text(uiText("历史", "History", language)).tag(UsageChartScope.history)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 150)
+                    }
+                    UsageHistoryChart(account: account, scope: scope, showForecast: !account.history.isEmpty)
+                        .frame(height: 200)
+                    HStack(spacing: 16) {
+                        ChartLegend(color: .blue, label: uiText("实际用量", "Observed", language), dashed: false)
+                        ChartLegend(color: .secondary, label: uiText("配速参考", "Expected pace", language), dashed: true)
+                        if !account.history.isEmpty {
+                            ChartLegend(color: .purple, label: uiText("预计使用", "Projected usage", language), dashed: true)
+                        }
+                        Spacer()
+                        Text(uiText("样本", "Samples", language) + " \(account.history.count)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(AppSpacing.cardInset)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
+
+                if account.resetOpportunity.isKnown {
+                    ResetOpportunityCard(account: account, store: store)
+                }
+                TokenDiagnosticsSection(store: store)
+            }
+            .frame(maxWidth: 860)
+            .padding(.horizontal, AppSpacing.windowInset)
+            .padding(.vertical, AppSpacing.verticalInset)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollIndicators(.never)
     }
 }
 

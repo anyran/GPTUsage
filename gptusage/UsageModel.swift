@@ -95,6 +95,8 @@ struct UsageAccount: Identifiable, Codable, Equatable {
     var prewarmIncluded: Bool
     var resetPolicyEnabled: Bool
     var link: AccountLink?
+    var reportedWindows: Set<UsageWindowKind>?
+    var hasPrimaryReset: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -116,6 +118,8 @@ struct UsageAccount: Identifiable, Codable, Equatable {
         case prewarmIncluded
         case resetPolicyEnabled
         case link
+        case reportedWindows
+        case hasPrimaryReset
     }
 
     init(
@@ -179,6 +183,8 @@ struct UsageAccount: Identifiable, Codable, Equatable {
         prewarmIncluded = try values.decodeIfPresent(Bool.self, forKey: .prewarmIncluded) ?? false
         resetPolicyEnabled = try values.decodeIfPresent(Bool.self, forKey: .resetPolicyEnabled) ?? false
         link = try values.decodeIfPresent(AccountLink.self, forKey: .link)
+        reportedWindows = try values.decodeIfPresent(Set<UsageWindowKind>.self, forKey: .reportedWindows)
+        hasPrimaryReset = try values.decodeIfPresent(Bool.self, forKey: .hasPrimaryReset)
     }
 
     var usedPercent: Double {
@@ -922,6 +928,11 @@ final class UsageStore: ObservableObject {
         }
         link.accountID = link.accountID ?? account.link?.accountID
         account.link = link
+        var reported = Set<UsageWindowKind>()
+        if snapshot.hasFiveHourWindow, snapshot.fiveHourUsed != nil { reported.insert(.fiveHour) }
+        if snapshot.weeklyUsed != nil { reported.insert(.weekly) }
+        account.reportedWindows = reported
+        account.hasPrimaryReset = snapshot.primaryResetDate != nil
         if let plan = snapshot.planType?.nonBlank { account.plan = displayPlan(plan) }
         if let used = snapshot.fiveHourUsed { account.fiveHourUsed = used }
         if let used = snapshot.weeklyUsed { account.weeklyUsed = used }
