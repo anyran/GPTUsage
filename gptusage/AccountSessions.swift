@@ -119,6 +119,25 @@ final class AccountSessions {
         renewals.removeAll()
     }
 
+    func identify(_ credential: ChatGPTCredential, replacing target: UsageAccount?) async throws -> ChatGPTCredential {
+        let needsID = target?.identity.id != nil && credential.identity.id == nil
+        let needsEmail = target != nil && target?.identity.id == nil && credential.identity.email == nil
+        guard !credential.identity.isKnown || needsID || needsEmail else { return credential }
+        // Some providers return opaque tokens. Ask the authenticated usage endpoint
+        // for the missing identity before deciding which Keychain record to update.
+        let snapshot = try await client.fetch(using: credential)
+        var result = credential
+        result.accountID = result.accountID?.nonBlank ?? snapshot.accountID?.nonBlank
+        result.email = result.email?.nonBlank ?? snapshot.email?.nonBlank
+        guard !needsID || result.identity.id != nil else { throw ChatGPTCredentialError.identityMissing }
+        return result
+    }
+
+    func removePending(key: String) throws {
+        try vault.delete(key: key)
+        invalidate()
+    }
+
     func save(_ credential: ChatGPTCredential, replacing target: UsageAccount?) throws -> AccountSession {
         guard credential.identity.isKnown else { throw ChatGPTCredentialError.identityMissing }
         if let target, !target.identity.matches(credential.identity) {

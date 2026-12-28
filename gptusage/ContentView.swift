@@ -91,7 +91,7 @@ struct MenuBarPopover: View {
                 }
             } else {
                 Button {
-                    store.connectChatGPT()
+                    store.presentSignIn(openWindow, startImmediately: true)
                 } label: {
                     Label(uiText("登录 ChatGPT", "Sign in to ChatGPT", language), systemImage: "person.badge.plus")
                         .frame(maxWidth: .infinity)
@@ -328,6 +328,7 @@ struct UsageSummaryHero: View {
 }
 
 struct AccountSidebar: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: UsageStore
     @Environment(\.appLanguage) private var language
 
@@ -338,7 +339,7 @@ struct AccountSidebar: View {
                     .font(.title3.bold())
                 Spacer()
                 Button {
-                    store.showingAddAccount = true
+                    store.presentSignIn(openWindow)
                 } label: {
                     Image(systemName: "plus.circle.fill")
                 }
@@ -358,7 +359,7 @@ struct AccountSidebar: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button(uiText("使用 OAuth 登录", "Sign in with OAuth", language)) {
-                        store.connectChatGPT()
+                        store.presentSignIn(openWindow, startImmediately: true)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -553,6 +554,7 @@ struct QuotaMonitorColumn: View {
 
 struct ControlRail: View {
     let account: UsageAccount
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: UsageStore
     @Environment(\.appLanguage) private var language
 
@@ -647,7 +649,7 @@ struct ControlRail: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button(uiText("添加另一个 OAuth 账号", "Add another OAuth account", language)) {
-                        store.showingAddAccount = true
+                        store.presentSignIn(openWindow)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -680,42 +682,6 @@ struct ControlSection<Content: View>: View {
         .overlay(alignment: .bottom) {
             Divider()
         }
-    }
-}
-
-struct OAuthAddAccountSheet: View {
-    @ObservedObject var store: UsageStore
-    @Environment(\.appLanguage) private var language
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(uiText("添加 ChatGPT 账号", "Add ChatGPT account", language))
-                .font(.title2.bold())
-            Label {
-                Text(uiText("在浏览器中登录 ChatGPT，授权 GPT Usage 读取邮箱、订阅套餐和用量。", "Sign in to ChatGPT in your browser to share your email, plan and usage with GPT Usage.", language))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "person.badge.key.fill")
-                    .foregroundStyle(.blue)
-            }
-            Text(uiText("在 GPT Usage 内切换账号不会切换 ChatGPT 网页或桌面端的账号。", "Switching accounts in GPT Usage leaves ChatGPT on the web and desktop unchanged.", language))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button(uiText("取消", "Cancel", language)) { store.showingAddAccount = false }
-                Button(uiText("在浏览器中登录", "Sign In with Browser", language)) {
-                    store.showingAddAccount = false
-                    store.connectChatGPT()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(AppSpacing.windowInset)
-        .frame(width: 448)
     }
 }
 
@@ -1174,6 +1140,7 @@ struct SettingsView: View {
 }
 
 struct AccountSettingsView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: UsageStore
     @Environment(\.appLanguage) private var language
 
@@ -1190,7 +1157,7 @@ struct AccountSettingsView: View {
                 }
                 Spacer()
                 Button {
-                    store.showingAddAccount = true
+                    store.presentSignIn(openWindow)
                 } label: {
                     Label(uiText("添加账号", "Add account", language), systemImage: "plus")
                 }
@@ -1219,7 +1186,7 @@ struct AccountSettingsView: View {
                 .font(.callout)
             }
 
-            if store.accounts.isEmpty {
+            if store.accounts.isEmpty && store.pendingAccounts.isEmpty {
                 ContentUnavailableView(
                     uiText("暂无账号", "No accounts", language),
                     systemImage: "person.crop.circle.badge.plus",
@@ -1228,6 +1195,9 @@ struct AccountSettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
+                    ForEach(store.pendingAccounts) { account in
+                        PendingAccountRow(store: store, account: account)
+                    }
                     ForEach(store.accounts) { account in
                         AccountSettingsRow(account: account, store: store)
                     }
@@ -1246,14 +1216,12 @@ struct AccountSettingsView: View {
         } message: {
             Text(store.accountIssue ?? "")
         }
-        .sheet(isPresented: $store.showingAddAccount) {
-            OAuthAddAccountSheet(store: store)
-        }
     }
 }
 
 struct AccountSettingsRow: View {
     let account: UsageAccount
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: UsageStore
     @Environment(\.appLanguage) private var language
 
@@ -1289,6 +1257,9 @@ struct AccountSettingsRow: View {
                     Button(uiText("设为当前账号", "Use as current account", language)) { store.select(account) }
                         .disabled(store.selectedAccountID == account.id)
                     Spacer()
+                    Button(uiText("重新授权", "Reconnect", language)) {
+                        store.presentSignIn(openWindow, for: account)
+                    }
                     Button(uiText("移除账号", "Remove account", language), role: .destructive) { confirmingRemoval = true }
                 }
                 .buttonStyle(.bordered)

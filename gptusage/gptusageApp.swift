@@ -138,6 +138,12 @@ struct gptusageApp: App {
         }
         .defaultSize(width: 920, height: 760)
 
+        Window("GPT Usage · ChatGPT", id: "sign-in") {
+            SignInWindow(store: store, login: store.signIn)
+                .environment(\.appLanguage, store.language)
+        }
+        .windowResizability(.contentSize)
+
         Window("GPT Usage Settings", id: "settings") {
             SettingsView(store: store)
                 .environmentObject(updates)

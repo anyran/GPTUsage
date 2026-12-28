@@ -67,7 +67,7 @@ final class ChatGPTCredentialStore: CredentialVault {
 }
 
 @MainActor
-final class ChatGPTOAuthAuthenticator {
+final class ChatGPTOAuthAuthenticator: BrowserAuthenticating {
     private let clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
     private let redirectPort: UInt16 = 1455
 
@@ -159,11 +159,6 @@ final class ChatGPTOAuthAuthenticator {
             expiresAt: Date().addingTimeInterval(token.expiresIn ?? 3600)
         )
     }
-}
-
-enum OAuthProgress: Equatable {
-    case waiting(Date)
-    case exchanging
 }
 
 private func randomToken(byteCount: Int) -> String {

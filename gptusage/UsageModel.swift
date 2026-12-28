@@ -391,7 +391,8 @@ final class UsageStore: ObservableObject {
     }
 
     @Published var lastSync: Date?
-    @Published var showingAddAccount = false
+    let signIn = SignInController()
+    @Published private(set) var pendingAccounts: [PendingAccount] = []
     @Published private(set) var clock = Date.now
     @Published private(set) var syncState: LiveSyncState = .idle
     @Published private(set) var isRefreshing = false
@@ -606,6 +607,7 @@ final class UsageStore: ObservableObject {
             accountIssue = describe(error)
             return
         }
+        signIn.didRemove(id: current.id, key: current.link?.oauthKey, chinese: language.usesChinese)
         accounts.removeAll { $0.id == account.id }
         accountStates[account.id] = nil
         if selectedAccountID == account.id { selectedAccountID = accounts.first?.id }
@@ -682,18 +684,31 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    func connectChatGPT() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            syncState = .loading
-            do {
-                let credential = try await ChatGPTOAuthAuthenticator().authenticate()
-                _ = try sessions.save(credential, replacing: nil)
-                await refreshLiveUsage()
-            } catch {
-                syncState = .failed(error.localizedDescription)
-            }
-        }
+    func recordPending(_ session: AccountSession) {
+        guard let key = session.link.oauthKey,
+              !accounts.contains(where: session.matches),
+              !pendingAccounts.contains(where: { $0.id == key }) else { return }
+        let label = session.credential.email?.nonBlank ?? "ChatGPT · …\(key.suffix(6))"
+        pendingAccounts.append(PendingAccount(id: key, label: label))
+    }
+
+    func removePending(_ account: PendingAccount) {
+        guard pendingAccounts.contains(account) else { return }
+        do { try sessions.removePending(key: account.id) }
+        catch { accountIssue = describe(error); return }
+        signIn.didRemove(id: nil, key: account.id, chinese: language.usesChinese)
+        pendingAccounts.removeAll { $0.id == account.id }
+        if isRefreshing { refreshRequested = true }
+        if accounts.isEmpty && pendingAccounts.isEmpty { syncState = .needsLogin }
+    }
+
+    func acceptSignIn(_ snapshot: ChatGPTUsageSnapshot, session: AccountSession) -> UsageAccount {
+        let account = apply(snapshot, session: session)
+        select(account)
+        lastSync = .now
+        syncState = .live
+        if isRefreshing { refreshRequested = true }
+        return account
     }
 
     func refreshLiveUsage() async {
@@ -728,6 +743,7 @@ final class UsageStore: ObservableObject {
         }
 
         let version = sessions.revision
+        pendingAccounts.removeAll { pending in !available.contains { $0.link.oauthKey == pending.id } }
         for account in accounts {
             accountStates[account.id] = available.contains(where: { $0.matches(account) }) ? .loading : .needsLogin
         }
@@ -750,6 +766,7 @@ final class UsageStore: ObservableObject {
                     return
                 }
                 lastError = error
+                recordPending(session)
                 if let match = accounts.first(where: session.matches) {
                     switch error {
                     case ChatGPTUsageError.httpStatus(401), ChatGPTUsageError.httpStatus(403):
@@ -923,6 +940,7 @@ final class UsageStore: ObservableObject {
             selectedAccountID = account.id
             index = accounts.count - 1
         }
+        pendingAccounts.removeAll { $0.id == link.oauthKey }
         accountStates[account.id] = .live
         recordHistory(for: index)
         evaluateResetCandidate(for: index)
