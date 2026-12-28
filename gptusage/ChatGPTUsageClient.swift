@@ -130,6 +130,10 @@ struct ChatGPTUsageClient {
             throw ChatGPTUsageError.httpStatus(http.statusCode)
         }
 
+        return try Self.decodeUsage(data, credential: credential)
+    }
+
+    static func decodeUsage(_ data: Data, credential: ChatGPTCredential, now: Date = .now) throws -> ChatGPTUsageSnapshot {
         let payload: UsagePayload
         do {
             payload = try JSONDecoder().decode(UsagePayload.self, from: data)
@@ -138,47 +142,43 @@ struct ChatGPTUsageClient {
         }
 
         let windows = [payload.rateLimit?.primaryWindow, payload.rateLimit?.secondaryWindow].compactMap { $0 }
-        let fiveHourWindow = windows.first { Int(($0.limitWindowSeconds ?? 0).rounded()) == 5 * 60 * 60 }
-        let weeklyWindow = windows.first { Int(($0.limitWindowSeconds ?? 0).rounded()) == 7 * 24 * 60 * 60 }
-        let fallbackWindow = windows.count == 1 && fiveHourWindow == nil && weeklyWindow == nil ? windows.first : nil
-        let fallbackIsFiveHour = fallbackWindow.map {
-            let seconds = $0.limitWindowSeconds ?? 0
-            return seconds >= 4 * 60 * 60 && seconds <= 6 * 60 * 60
-        } ?? false
-
-        let fiveHour = fiveHourWindow ?? (fallbackIsFiveHour ? fallbackWindow : nil)
-        let weekly = weeklyWindow
-        let primary = fiveHour ?? weekly ?? fallbackWindow
-        guard primary != nil else {
-            throw ChatGPTUsageError.noUsageWindows
+        let measured = windows.filter { normalizedPercent($0.usedPercent) != nil }
+        let fiveHour = measured.first { window in
+            guard let seconds = window.limitWindowSeconds else { return false }
+            return seconds.rounded() == 18_000 || (windows.count == 1 && (14_400...21_600).contains(seconds))
         }
+        let weekly = measured.first { $0.limitWindowSeconds?.rounded() == 604_800 }
+        // A missing percentage or an unfamiliar interval is not 100% remaining.
+        guard let primary = fiveHour ?? weekly else { throw ChatGPTUsageError.noUsageWindows }
+        let fiveReset = fiveHour.flatMap { resetDate($0, now: now) }
+        let weekReset = weekly.flatMap { resetDate($0, now: now) }
 
         return ChatGPTUsageSnapshot(
-            email: payload.email ?? credential.email,
-            accountID: payload.accountID ?? credential.accountID,
+            email: payload.email?.nonBlank ?? credential.email,
+            accountID: payload.accountID?.nonBlank ?? credential.accountID,
             planType: payload.planType,
-            fiveHourUsed: fiveHour.flatMap { normalizedPercent($0.usedPercent) },
-            fiveHourResetDate: fiveHour.flatMap { resetDate($0) },
-            weeklyUsed: weekly.flatMap { normalizedPercent($0.usedPercent) },
-            weeklyResetDate: weekly.flatMap { resetDate($0) },
-            primaryWindowSeconds: primary?.limitWindowSeconds,
-            primaryResetDate: primary.flatMap { resetDate($0) },
+            fiveHourUsed: normalizedPercent(fiveHour?.usedPercent),
+            fiveHourResetDate: fiveReset,
+            weeklyUsed: normalizedPercent(weekly?.usedPercent),
+            weeklyResetDate: weekReset,
+            primaryWindowSeconds: primary.limitWindowSeconds,
+            primaryResetDate: fiveHour == nil ? weekReset : fiveReset,
             hasFiveHourWindow: fiveHour != nil
         )
     }
 }
 
 private func normalizedPercent(_ value: Double?) -> Double? {
-    guard let value, value.isFinite else { return nil }
-    return min(max(value, 0), 100)
+    guard let value, value.isFinite, (0...100).contains(value) else { return nil }
+    return value
 }
 
-private func resetDate(_ window: ChatGPTUsageClient.UsageWindow) -> Date? {
-    if let resetAt = window.resetAt, resetAt > 0 {
+private func resetDate(_ window: ChatGPTUsageClient.UsageWindow, now: Date) -> Date? {
+    if let resetAt = window.resetAt, resetAt > 0, resetAt <= Date.distantFuture.timeIntervalSince1970 {
         return Date(timeIntervalSince1970: resetAt)
     }
-    if let resetAfter = window.resetAfterSeconds, resetAfter > 0 {
-        return Date().addingTimeInterval(resetAfter)
+    if let resetAfter = window.resetAfterSeconds, resetAfter > 0, resetAfter <= Date.distantFuture.timeIntervalSince(now) {
+        return now.addingTimeInterval(resetAfter)
     }
     return nil
 }

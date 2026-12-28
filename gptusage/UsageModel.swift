@@ -240,6 +240,7 @@ struct UsageAccount: Identifiable, Codable, Equatable {
     }
 
     func timeUntilReset(language: AppLanguage) -> String {
+        guard hasPrimaryReset != false else { return "—" }
         let seconds = max(0, Int(resetDate.timeIntervalSinceNow))
         guard seconds > 0 else {
             return language.usesChinese ? "现在" : "now"
@@ -1039,6 +1040,7 @@ final class UsageStore: ObservableObject {
         guard historyRecordingEnabled else { return }
         guard accounts.indices.contains(index) else { return }
         let account = accounts[index]
+        guard account.hasPrimaryReset != false else { return }
         let point = UsageHistoryPoint(
             fiveHourUsed: account.usedPercent,
             weeklyUsed: account.weeklyUsedPercent,

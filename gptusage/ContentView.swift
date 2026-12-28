@@ -45,7 +45,7 @@ struct MenuBarPopover: View {
                         .truncationMode(.middle)
                 }
                 Spacer()
-                if let account { PaceBadge(value: account.paceDelta).fixedSize() }
+                if let account, account.hasPrimaryReset != false { PaceBadge(value: account.paceDelta).fixedSize() }
             }
 
             if let account {
@@ -332,7 +332,9 @@ struct UsageSummaryHero: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 28) {
-                InlineQuotaMetric(title: uiText("配速", "Pace", language), value: paceString(account.paceDelta), tint: account.paceDelta >= 0 ? .green : .orange)
+                if account.hasPrimaryReset != false {
+                    InlineQuotaMetric(title: uiText("配速", "Pace", language), value: paceString(account.paceDelta), tint: account.paceDelta >= 0 ? .green : .orange)
+                }
                 InlineQuotaMetric(title: uiText("重置", "Reset", language), value: account.timeUntilReset(language: language), tint: .blue)
                 Spacer()
             }
@@ -960,6 +962,17 @@ struct UsageHistoryChart: View {
     }
 
     var body: some View {
+        if account.hasPrimaryReset == false {
+            Text(uiText("尚无重置时间，暂时无法绘制当前窗口。", "Waiting for a reset time to plot this window.", language))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            chart
+        }
+    }
+
+    private var chart: some View {
         GeometryReader { proxy in
             let inset: CGFloat = 36
             let chartRect = CGRect(
@@ -1527,6 +1540,7 @@ private func formatForecastDate(_ date: Date, language: AppLanguage) -> String {
 }
 
 func usageForecast(account: UsageAccount, scope: UsageChartScope) -> UsageForecastResult? {
+    guard account.hasPrimaryReset != false else { return nil }
     let resetDate = account.primaryResetDate
     let windowSeconds = max(account.primaryWindowSeconds, 60)
     let values = account.history.map { point -> (Date, Double) in
