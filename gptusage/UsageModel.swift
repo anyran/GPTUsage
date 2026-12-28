@@ -336,7 +336,12 @@ enum LiveSyncState: Equatable {
 @MainActor
 final class UsageStore: ObservableObject {
     @Published var accounts: [UsageAccount] {
-        didSet { save() }
+        didSet {
+            save()
+            if rotationEnabled && oldValue.filter(\.rotationIncluded).map(\.id) != accounts.filter(\.rotationIncluded).map(\.id) {
+                startRotationIfNeeded()
+            }
+        }
     }
 
     @Published var selectedAccountID: UUID? {
@@ -344,11 +349,17 @@ final class UsageStore: ObservableObject {
     }
 
     @Published var rotationEnabled: Bool {
-        didSet { save() }
+        didSet {
+            save()
+            startRotationIfNeeded()
+        }
     }
 
     @Published var rotationInterval: Int {
-        didSet { save() }
+        didSet {
+            save()
+            startRotationIfNeeded()
+        }
     }
 
     @Published var prewarmEnabled: Bool {
@@ -594,6 +605,7 @@ final class UsageStore: ObservableObject {
 
     func select(_ account: UsageAccount) {
         selectedAccountID = account.id
+        if rotationEnabled { startRotationIfNeeded() }
     }
 
     func state(for account: UsageAccount) -> LiveSyncState {
@@ -664,7 +676,6 @@ final class UsageStore: ObservableObject {
     func setRotationIncluded(_ included: Bool, for account: UsageAccount) {
         guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
         accounts[index].rotationIncluded = included
-        if rotationEnabled { startRotationIfNeeded() }
     }
 
     func setPrewarmIncluded(_ included: Bool, for account: UsageAccount) {
@@ -706,9 +717,16 @@ final class UsageStore: ObservableObject {
     }
 
     func recordPending(_ session: AccountSession) {
-        guard let key = session.link.oauthKey,
-              !accounts.contains(where: session.matches),
-              !pendingAccounts.contains(where: { $0.id == key }) else { return }
+        guard let key = session.link.oauthKey else { return }
+        if let index = accounts.firstIndex(where: session.matches) {
+            // A migrated Keychain item must still be removable if the first
+            // fetch after authorization fails.
+            var link = session.link
+            link.accountID = link.accountID ?? accounts[index].link?.accountID
+            if accounts[index].link != link { accounts[index].link = link }
+            return
+        }
+        guard !pendingAccounts.contains(where: { $0.id == key }) else { return }
         let label = session.credential.email?.nonBlank ?? "ChatGPT · …\(key.suffix(6))"
         pendingAccounts.append(PendingAccount(id: key, label: label))
     }
@@ -721,6 +739,21 @@ final class UsageStore: ObservableObject {
         pendingAccounts.removeAll { $0.id == account.id }
         if isRefreshing { refreshRequested = true }
         if accounts.isEmpty && pendingAccounts.isEmpty { syncState = .needsLogin }
+    }
+
+    func recordSignInFailure(key: String, error: Error) {
+        let failure = LiveSyncState.failed(describe(error))
+        if let account = accounts.first(where: { $0.link?.oauthKey == key }) {
+            accountStates[account.id] = stateForError(error)
+        }
+        syncState = failure
+    }
+
+    private func stateForError(_ error: Error) -> LiveSyncState {
+        switch error {
+        case ChatGPTUsageError.httpStatus(401), ChatGPTUsageError.httpStatus(403): return .needsLogin
+        default: return .failed(describe(error))
+        }
     }
 
     func acceptSignIn(_ snapshot: ChatGPTUsageSnapshot, session: AccountSession) -> UsageAccount {
@@ -786,7 +819,9 @@ final class UsageStore: ObservableObject {
         var lastError: Error?
         for session in available {
             do {
+                guard version == sessions.revision else { throw CancellationError() }
                 let snapshot = try await sessions.fetch(session)
+                guard version == sessions.revision, !Task.isCancelled else { throw CancellationError() }
                 let account = apply(snapshot, session: session)
                 if followedCodex, session.link.codexKey != nil, selectedAccountID == originalSelection {
                     selectedAccountID = account.id
@@ -801,11 +836,7 @@ final class UsageStore: ObservableObject {
                 lastError = error
                 recordPending(session)
                 if let match = accounts.first(where: session.matches) {
-                    switch error {
-                    case ChatGPTUsageError.httpStatus(401), ChatGPTUsageError.httpStatus(403):
-                        accountStates[match.id] = .needsLogin
-                    default: accountStates[match.id] = .failed(describe(error))
-                    }
+                    accountStates[match.id] = stateForError(error)
                 }
             }
         }
@@ -1070,7 +1101,7 @@ final class UsageStore: ObservableObject {
 
                 let eligible = self.accounts.filter(\.rotationIncluded)
                 guard eligible.count > 1 else { continue }
-                let current = eligible.firstIndex(where: { $0.id == self.selectedAccountID }) ?? 0
+                let current = eligible.firstIndex(where: { $0.id == self.selectedAccountID }) ?? -1
                 self.selectedAccountID = eligible[(current + 1) % eligible.count].id
             }
         }
@@ -1099,12 +1130,6 @@ final class UsageStore: ObservableObject {
 
         if let data = try? JSONEncoder().encode(persisted) {
             defaults.set(data, forKey: defaultsKey)
-        }
-
-        if rotationEnabled {
-            startRotationIfNeeded()
-        } else {
-            rotationTask?.cancel()
         }
     }
 }

@@ -15,7 +15,7 @@ struct SignInWindow: View {
     @ObservedObject var store: UsageStore
     @ObservedObject var login: SignInController
     @Environment(\.appLanguage) private var language
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismissWindow) private var dismissWindow
 
     private var zh: Bool { language.usesChinese }
 
@@ -140,9 +140,9 @@ struct SignInWindow: View {
             .keyboardShortcut(.cancelAction)
         } else if case .connected = login.phase {
             Spacer()
-            Button(zh ? "完成" : "Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            Button(zh ? "完成" : "Done") { dismissWindow(id: "sign-in") }.keyboardShortcut(.defaultAction)
         } else {
-            Button(zh ? "关闭" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(zh ? "关闭" : "Close") { dismissWindow(id: "sign-in") }.keyboardShortcut(.cancelAction)
             Spacer()
             if case .saved = login.phase {
                 Button(zh ? "重新登录" : "Sign in again") { login.start(in: store) }

@@ -9,9 +9,11 @@ final class TestVault: CredentialVault {
     var writes = 0
     func loadAll() throws -> [ChatGPTCredential] { items }
 
-    func save(_ credential: ChatGPTCredential) throws {
+    func load(key: String) throws -> ChatGPTCredential? { items.first { $0.accountKey == key } }
+
+    func save(_ credential: ChatGPTCredential, replacing key: String?) throws {
         writes += 1
-        items.removeAll { $0.accountKey == credential.accountKey }
+        items.removeAll { $0.accountKey == credential.accountKey || $0.accountKey == key }
         items.append(credential)
     }
 
@@ -184,6 +186,53 @@ struct AccountSessionsTests {
         let store = UsageStore(defaults: nil, sessions: fixture.makeSessions())
         await store.refreshAccounts()
         #expect(fixture.vault.items.first?.accessToken == "updated-fixture")
+        #expect(store.accounts.isEmpty)
+    }
+
+    @Test func removingAnotherAccountDoesNotDiscardAnInFlightTokenRotation() async throws {
+        let fixture = SessionFixture()
+        fixture.vault.items = [fixture.credential(), fixture.credential(id: "second")]
+        fixture.client.renew = true
+        let sessions = fixture.makeSessions()
+        let first = try #require(try sessions.load().first)
+        fixture.client.onRefresh = { [weak sessions] in try? sessions?.removePending(key: "second") }
+        let updated = try await sessions.credential(for: first)
+        #expect(updated.accessToken == "updated-fixture")
+        #expect(fixture.vault.items == [updated])
+        #expect(fixture.vault.writes == 1)
+    }
+
+    @Test func lateRenewalCannotOverwriteFreshReconnect() async throws {
+        let fixture = SessionFixture()
+        fixture.vault.items = [fixture.credential()]
+        fixture.client.renew = true
+        let sessions = fixture.makeSessions()
+        let current = try #require(try sessions.load().first)
+        var newLogin = fixture.credential()
+        newLogin.accessToken = "replacement-fixture"
+        fixture.client.onRefresh = { [weak sessions] in _ = try? sessions?.save(newLogin, replacing: nil) }
+        do {
+            _ = try await sessions.credential(for: current)
+            Issue.record("The superseded renewal should be cancelled")
+        } catch is CancellationError { }
+        #expect(fixture.vault.items == [newLogin])
+    }
+
+    @Test func rekeyedCredentialCanBeRemovedEvenWhenFirstUsageCheckFails() async throws {
+        let fixture = SessionFixture()
+        fixture.vault.items = [fixture.credential(id: nil)]
+        let sessions = fixture.makeSessions()
+        let store = UsageStore(defaults: nil, sessions: sessions)
+        await store.refreshAccounts()
+        let old = try #require(store.selectedAccount)
+        let session = try sessions.save(fixture.credential(), replacing: old)
+        store.recordPending(session)
+        store.recordSignInFailure(key: "first", error: ChatGPTUsageError.httpStatus(401))
+        #expect(store.selectedAccount?.link?.oauthKey == "first")
+        #expect(store.state(for: old) == .needsLogin)
+        #expect(fixture.vault.items.count == 1)
+        store.remove(old)
+        #expect(fixture.vault.items.isEmpty)
         #expect(store.accounts.isEmpty)
     }
 }

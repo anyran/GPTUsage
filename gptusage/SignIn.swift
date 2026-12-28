@@ -42,7 +42,7 @@ final class SignInController: ObservableObject {
     @Published private(set) var phase: Phase = .ready
     @Published private(set) var target: UsageAccount?
     @Published private(set) var reopenFailed = false
-    private let makeBrowser: () -> any BrowserAuthenticating
+    private let makeBrowser: @MainActor () -> any BrowserAuthenticating
     private var browser: (any BrowserAuthenticating)?
     private var work: Task<Void, Never>?
     private var attempt = 0
@@ -138,15 +138,18 @@ final class SignInController: ObservableObject {
 
     private func checkUsage(_ session: AccountSession, in store: UsageStore) async throws {
         phase = .checking
+        let version = store.sessions.revision
         let snapshot = try await store.sessions.fetch(session)
         try Task.checkCancellation()
+        guard version == store.sessions.revision else { throw CancellationError() }
         let account = store.acceptSignIn(snapshot, session: session)
         phase = .connected(account.id)
     }
 
     private func report(_ error: Error, in store: UsageStore, attempt current: Int) {
         guard attempt == current else { return }
-        if savedKey != nil {
+        if let savedKey {
+            store.recordSignInFailure(key: savedKey, error: error)
             phase = .saved(store.describe(error))
         } else if case ChatGPTCredentialError.loginCancelled = error {
             phase = .cancelled

@@ -3,7 +3,8 @@ import Foundation
 @MainActor
 protocol CredentialVault {
     func loadAll() throws -> [ChatGPTCredential]
-    func save(_ credential: ChatGPTCredential) throws
+    func load(key: String) throws -> ChatGPTCredential?
+    func save(_ credential: ChatGPTCredential, replacing key: String?) throws
     func delete(key: String) throws
 }
 
@@ -78,7 +79,11 @@ final class AccountSessions {
     private var exclusions: Set<String> {
         didSet { defaults?.set(Array(exclusions).sorted(), forKey: exclusionsKey) }
     }
-    private var renewals: [String: Task<ChatGPTCredential, Error>] = [:]
+    private struct Renewal {
+        let id: UUID
+        let task: Task<ChatGPTCredential, Error>
+    }
+    private var renewals: [String: Renewal] = [:]
     private(set) var revision = 0
 
     init(vault: any CredentialVault, client: any UsageFetching, reader: CodexAuthReader, defaults: UserDefaults?) {
@@ -96,7 +101,7 @@ final class AccountSessions {
     func restoreCodex() throws {
         let local = try reader.read()
         exclusions.remove(local.codexKey)
-        invalidate()
+        revision += 1
     }
 
     func load() throws -> [AccountSession] {
@@ -111,12 +116,11 @@ final class AccountSessions {
         return sessions
     }
 
-    /// An older fetch or token refresh must never resurrect a removed account
-    /// or overwrite credentials from a subsequent sign-in.
-    func invalidate() {
+    // Invalidate stale usage snapshots, but let other accounts finish saving
+    // their rotated refresh tokens even if this changes the account list.
+    private func invalidate(_ key: String?) {
         revision += 1
-        for renewal in renewals.values { renewal.cancel() }
-        renewals.removeAll()
+        if let key { renewals.removeValue(forKey: key)?.task.cancel() }
     }
 
     func identify(_ credential: ChatGPTCredential, replacing target: UsageAccount?) async throws -> ChatGPTCredential {
@@ -135,7 +139,7 @@ final class AccountSessions {
 
     func removePending(key: String) throws {
         try vault.delete(key: key)
-        invalidate()
+        invalidate(key)
     }
 
     func save(_ credential: ChatGPTCredential, replacing target: UsageAccount?) throws -> AccountSession {
@@ -143,14 +147,19 @@ final class AccountSessions {
         if let target, !target.identity.matches(credential.identity) {
             throw ChatGPTCredentialError.accountMismatch
         }
-        let existing = try vault.loadAll()
-        try vault.save(credential)
-        invalidate()
-        // Old app versions sometimes keyed an entry by email rather than ID.
-        for item in existing where item.accountKey != credential.accountKey && item.identity.matches(credential.identity) {
-            guard item.identity.id == nil, credential.identity.id != nil else { continue }
-            try vault.delete(key: item.accountKey)
+        // Migrate an unambiguous email-only entry in the same Keychain update.
+        // Never delete a workspace merely because another has the same email.
+        let related = try vault.loadAll().filter { $0.identity.matches(credential.identity) }
+        let previous = related.count == 1 ? related.first : nil
+        let oldKey: String?
+        if let previous, previous.identity.id == nil, previous.accountKey != credential.accountKey {
+            oldKey = previous.accountKey
+        } else {
+            oldKey = nil
         }
+        try vault.save(credential, replacing: oldKey)
+        invalidate(credential.accountKey)
+        if let oldKey { renewals.removeValue(forKey: oldKey)?.task.cancel() }
         var session = AccountSession(oauth: credential)
         if let local = try? reader.read(), !isHidden(local), local.identity.matches(credential.identity) {
             session.link.codexKey = local.codexKey
@@ -171,7 +180,7 @@ final class AccountSessions {
         if let local = try? reader.read(), local.identity.matches(account.identity) {
             exclusions.insert(local.codexKey)
         }
-        invalidate()
+        invalidate(matches.first?.accountKey)
     }
 
     func fetch(_ session: AccountSession) async throws -> ChatGPTUsageSnapshot {
@@ -190,21 +199,24 @@ final class AccountSessions {
     func credential(for session: AccountSession) async throws -> ChatGPTCredential {
         // Codex owns the refresh cycle for its file. Never rotate a token on its behalf.
         guard let key = session.link.oauthKey else { return session.credential }
-        if let renewal = renewals[key] { return try await renewal.value }
-        let version = revision
+        if let renewal = renewals[key] { return try await renewal.task.value }
+        let id = UUID()
         let task = Task {
             // A prewarm or another account's fetch can have renewed it since load().
-            guard let current = try vault.loadAll().first(where: { $0.accountKey == key }) else {
+            guard let current = try vault.load(key: key) else {
                 throw CancellationError()
             }
             let fresh = try await client.refreshIfNeeded(current)
             try Task.checkCancellation()
-            guard revision == version else { throw CancellationError() }
-            if fresh != current { try vault.save(fresh) }
+            guard renewals[key]?.id == id else { throw CancellationError() }
+            if fresh != current {
+                guard try vault.load(key: key) == current else { throw CancellationError() }
+                try vault.save(fresh, replacing: nil)
+            }
             return fresh
         }
-        renewals[key] = task
-        defer { if revision == version { renewals[key] = nil } }
+        renewals[key] = Renewal(id: id, task: task)
+        defer { if renewals[key]?.id == id { renewals[key] = nil } }
         return try await task.value
     }
 }

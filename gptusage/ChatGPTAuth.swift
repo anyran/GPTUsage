@@ -23,29 +23,28 @@ final class ChatGPTCredentialStore: CredentialVault {
         return values.compactMap { try? JSONDecoder().decode(ChatGPTCredential.self, from: $0) }
     }
 
-    func save(_ credential: ChatGPTCredential) throws {
-        let data = try JSONEncoder().encode(credential)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: credential.accountKey
-        ]
-
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
-        if status == errSecSuccess {
-            let update: [String: Any] = [kSecValueData as String: data]
-            let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-            guard updateStatus == errSecSuccess else {
-                throw ChatGPTCredentialError.keychainFailure(updateStatus)
-            }
-            return
-        }
-
-        guard status == errSecItemNotFound else {
+    func load(key: String) throws -> ChatGPTCredential? {
+        var query = itemQuery(key)
+        query[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
             throw ChatGPTCredentialError.keychainFailure(status)
         }
+        return try JSONDecoder().decode(ChatGPTCredential.self, from: data)
+    }
 
-        var item = query
+    func save(_ credential: ChatGPTCredential, replacing key: String?) throws {
+        let data = try JSONEncoder().encode(credential)
+        let query = itemQuery(key ?? credential.accountKey)
+        var update: [String: Any] = [kSecValueData as String: data]
+        if key != nil { update[kSecAttrAccount as String] = credential.accountKey }
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw ChatGPTCredentialError.keychainFailure(status) }
+
+        var item = itemQuery(credential.accountKey)
         item[kSecValueData as String] = data
         let addStatus = SecItemAdd(item as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
@@ -53,12 +52,16 @@ final class ChatGPTCredentialStore: CredentialVault {
         }
     }
 
-    func delete(key: String) throws {
-        let query: [String: Any] = [
+    private func itemQuery(_ key: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
+    }
+
+    func delete(key: String) throws {
+        let query = itemQuery(key)
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw ChatGPTCredentialError.keychainFailure(status)
