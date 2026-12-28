@@ -35,7 +35,7 @@ enum ChatGPTUsageError: LocalizedError {
 
 struct ChatGPTUsageClient {
     static let usageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
-    static let tokenURL = URL(string: "https://auth.openai.com/oauth/token")!
+    var transport = ChatGPTTransport()
 
     private struct UsagePayload: Decodable {
         let email: String?
@@ -79,38 +79,8 @@ struct ChatGPTUsageClient {
         guard let expiresAt = credential.expiresAt, expiresAt.timeIntervalSinceNow <= 60 else {
             return credential
         }
-        guard let refreshToken = credential.refreshToken, !refreshToken.isEmpty else {
-            return credential
-        }
-
-        var request = URLRequest(url: Self.tokenURL)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = formEncoded([
-            "grant_type": "refresh_token",
-            "client_id": credential.clientID,
-            "refresh_token": refreshToken
-        ])
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw ChatGPTUsageError.invalidResponse
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw ChatGPTUsageError.httpStatus(http.statusCode)
-        }
-
-        guard let token = try? JSONDecoder().decode(OAuthTokenResponse.self, from: data),
-              token.accessToken.nonBlank != nil else { throw ChatGPTUsageError.invalidResponse }
-        return ChatGPTCredential(
-            accessToken: token.accessToken,
-            refreshToken: token.refreshToken ?? credential.refreshToken,
-            idToken: token.idToken ?? credential.idToken,
-            accountID: credential.accountID,
-            email: credential.email,
-            clientID: credential.clientID,
-            expiresAt: Date().addingTimeInterval(token.expiresIn ?? 3600)
-        )
+        guard let refreshToken = credential.refreshToken?.nonBlank else { return credential }
+        return try await transport.refresh(credential, using: refreshToken)
     }
 
     func fetch(using credential: ChatGPTCredential) async throws -> ChatGPTUsageSnapshot {
@@ -122,7 +92,7 @@ struct ChatGPTUsageClient {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await transport.send(request)
         guard let http = response as? HTTPURLResponse else {
             throw ChatGPTUsageError.invalidResponse
         }

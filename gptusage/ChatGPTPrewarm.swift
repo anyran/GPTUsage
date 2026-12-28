@@ -33,7 +33,7 @@ struct ChatGPTPrewarmClient {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await ChatGPTTransport.session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw ChatGPTUsageError.invalidResponse
         }

@@ -119,47 +119,8 @@ final class ChatGPTOAuthAuthenticator: BrowserAuthenticating {
         self.authorizationURL = nil
         try Task.checkCancellation()
         progress(.exchanging)
-        return try await exchange(code: code, verifier: verifier, redirectURI: redirectURI)
-    }
-
-    private func exchange(code: String, verifier: String, redirectURI: String) async throws -> ChatGPTCredential {
-        var request = URLRequest(url: URL(string: "https://auth.openai.com/oauth/token")!)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-
-        let body = [
-            "grant_type": "authorization_code",
-            "client_id": clientID,
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": redirectURI
-        ]
-        request.httpBody = formEncoded(body)
-
-        request.timeoutInterval = 30
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw ChatGPTCredentialError.tokenResponseInvalid
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw ChatGPTCredentialError.tokenExchangeFailed(http.statusCode)
-        }
-
-        guard let token = try? JSONDecoder().decode(OAuthTokenResponse.self, from: data),
-              token.accessToken.nonBlank != nil else {
-            throw ChatGPTCredentialError.tokenResponseInvalid
-        }
-
-        let claims = AccountClaims(token.idToken)
-        let accessClaims = AccountClaims(token.accessToken)
-        return ChatGPTCredential(
-            accessToken: token.accessToken,
-            refreshToken: token.refreshToken,
-            idToken: token.idToken,
-            accountID: claims.accountID ?? accessClaims.accountID,
-            email: claims.email ?? accessClaims.email,
-            clientID: clientID,
-            expiresAt: Date().addingTimeInterval(token.expiresIn ?? 3600)
+        return try await ChatGPTTransport().exchange(
+            code: code, verifier: verifier, redirectURI: redirectURI, clientID: clientID
         )
     }
 }
