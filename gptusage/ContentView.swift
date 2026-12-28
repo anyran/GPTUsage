@@ -1094,6 +1094,7 @@ enum SettingsTab: Hashable {
     case accounts
     case menuBar
     case automation
+    case notifications
     case general
 }
 
@@ -1112,6 +1113,8 @@ struct SettingsView: View {
                         .tag(SettingsTab.menuBar)
                     Label(uiText("自动化", "Automation", language), systemImage: "clock.arrow.circlepath")
                         .tag(SettingsTab.automation)
+                    Label(uiText("通知", "Notifications", language), systemImage: "bell")
+                        .tag(SettingsTab.notifications)
                     Label(uiText("通用", "General", language), systemImage: "gearshape")
                         .tag(SettingsTab.general)
                 }
@@ -1129,6 +1132,8 @@ struct SettingsView: View {
                     MenuBarSettingsView(store: store)
                 case .automation:
                     AutomationSettingsView(store: store)
+                case .notifications:
+                    NotificationSettingsView(alerts: store.alerts, automaticRefresh: store.automaticRefreshEnabled)
                 case .general:
                     GeneralSettingsView(store: store)
                 }
@@ -1315,7 +1320,9 @@ private extension View {
                         "Deletes this account’s local usage history and GPT Usage Keychain entry. A linked Codex account will be hidden. The Codex sign-in file stays unchanged.", language))
         }
     }
+}
 
+extension View {
     func settingsForm() -> some View {
         // Grouped forms already inset their sections by 20 pt on macOS.
         formStyle(.grouped)

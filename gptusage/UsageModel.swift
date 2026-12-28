@@ -392,6 +392,7 @@ final class UsageStore: ObservableObject {
 
     @Published var lastSync: Date?
     let signIn = SignInController()
+    let alerts: QuotaAlerts
     @Published private(set) var pendingAccounts: [PendingAccount] = []
     @Published private(set) var clock = Date.now
     @Published private(set) var syncState: LiveSyncState = .idle
@@ -499,6 +500,7 @@ final class UsageStore: ObservableObject {
     /// A nil store keeps the test host offline and independent of the user's preferences.
     init(defaults: UserDefaults? = .standard, sessions: AccountSessions? = nil) {
         self.defaults = defaults
+        self.alerts = QuotaAlerts(defaults: defaults, sender: MacQuotaNotifications())
         self.sessions = sessions ?? AccountSessions(
             vault: ChatGPTCredentialStore(), client: ChatGPTUsageClient(), reader: CodexAuthReader(), defaults: defaults
         )
@@ -610,6 +612,7 @@ final class UsageStore: ObservableObject {
         signIn.didRemove(id: current.id, key: current.link?.oauthKey, chinese: language.usesChinese)
         accounts.removeAll { $0.id == account.id }
         accountStates[account.id] = nil
+        alerts.remove(account.id)
         if selectedAccountID == account.id { selectedAccountID = accounts.first?.id }
         if resetCandidateAccountID == account.id {
             resetCandidateAccountID = nil
@@ -942,6 +945,7 @@ final class UsageStore: ObservableObject {
         }
         pendingAccounts.removeAll { $0.id == link.oauthKey }
         accountStates[account.id] = .live
+        alerts.observe(snapshot, account: account, language: language)
         recordHistory(for: index)
         evaluateResetCandidate(for: index)
         return accounts[index]
