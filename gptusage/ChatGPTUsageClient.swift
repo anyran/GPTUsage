@@ -75,20 +75,6 @@ struct ChatGPTUsageClient {
         }
     }
 
-    private struct TokenResponse: Decodable {
-        let accessToken: String
-        let refreshToken: String?
-        let idToken: String?
-        let expiresIn: Double?
-
-        enum CodingKeys: String, CodingKey {
-            case accessToken = "access_token"
-            case refreshToken = "refresh_token"
-            case idToken = "id_token"
-            case expiresIn = "expires_in"
-        }
-    }
-
     func refreshIfNeeded(_ credential: ChatGPTCredential) async throws -> ChatGPTCredential {
         guard let expiresAt = credential.expiresAt, expiresAt.timeIntervalSinceNow <= 60 else {
             return credential
@@ -114,7 +100,8 @@ struct ChatGPTUsageClient {
             throw ChatGPTUsageError.httpStatus(http.statusCode)
         }
 
-        let token = try JSONDecoder().decode(TokenResponse.self, from: data)
+        guard let token = try? JSONDecoder().decode(OAuthTokenResponse.self, from: data),
+              token.accessToken.nonBlank != nil else { throw ChatGPTUsageError.invalidResponse }
         return ChatGPTCredential(
             accessToken: token.accessToken,
             refreshToken: token.refreshToken ?? credential.refreshToken,
@@ -194,10 +181,4 @@ private func resetDate(_ window: ChatGPTUsageClient.UsageWindow) -> Date? {
         return Date().addingTimeInterval(resetAfter)
     }
     return nil
-}
-
-private func formEncoded(_ values: [String: String]) -> Data? {
-    var components = URLComponents()
-    components.queryItems = values.map { URLQueryItem(name: $0.key, value: $0.value) }
-    return components.percentEncodedQuery?.data(using: .utf8)
 }
