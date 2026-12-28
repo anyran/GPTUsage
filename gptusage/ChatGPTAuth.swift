@@ -1,117 +1,12 @@
 import AppKit
 import CryptoKit
 import Foundation
-import Network
 import Security
 
-struct ChatGPTCredential: Codable, Equatable {
-    var accessToken: String
-    var refreshToken: String?
-    var idToken: String?
-    var accountID: String?
-    var email: String?
-    var clientID: String
-    var expiresAt: Date?
-
-    var accountKey: String {
-        accountID ?? email ?? clientID
-    }
-}
-
-enum ChatGPTCredentialError: LocalizedError {
-    case authFileMissing
-    case authFileInvalid
-    case keychainFailure(OSStatus)
-    case callbackPortUnavailable
-    case callbackInvalid
-    case callbackTimedOut
-    case browserUnavailable
-    case loginCancelled
-    case tokenExchangeFailed(Int)
-    case tokenResponseInvalid
-
-    var errorDescription: String? {
-        switch self {
-        case .authFileMissing:
-            return "没有找到 Codex 登录缓存，请先登录 Codex 或点击连接 ChatGPT。"
-        case .authFileInvalid:
-            return "Codex 登录缓存格式无法识别。"
-        case .keychainFailure:
-            return "无法访问 macOS Keychain。"
-        case .callbackPortUnavailable:
-            return "本机登录回调端口 1455 不可用，请先关闭其他 Codex 登录窗口。"
-        case .callbackInvalid:
-            return "登录回调无效或已过期，请重新连接。"
-        case .callbackTimedOut:
-            return "等待浏览器授权超时，请重试。"
-        case .browserUnavailable:
-            return "无法打开默认浏览器，请检查系统设置后重试。"
-        case .loginCancelled:
-            return "ChatGPT 登录已取消。"
-        case let .tokenExchangeFailed(status):
-            return "ChatGPT 登录失败，OAuth 返回 HTTP \(status)。"
-        case .tokenResponseInvalid:
-            return "ChatGPT 登录返回了无法识别的凭据。"
-        }
-    }
-}
-
-struct CodexAuthReader {
-    private struct AuthFile: Decodable {
-        let tokens: Tokens
-
-        struct Tokens: Decodable {
-            let accessToken: String
-            let refreshToken: String?
-            let idToken: String?
-            let accountID: String?
-
-            enum CodingKeys: String, CodingKey {
-                case accessToken = "access_token"
-                case refreshToken = "refresh_token"
-                case idToken = "id_token"
-                case accountID = "account_id"
-            }
-        }
-    }
-
-    func read() throws -> ChatGPTCredential {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/auth.json")
-
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw ChatGPTCredentialError.authFileMissing
-        }
-
-        do {
-            let data = try Data(contentsOf: url)
-            let auth = try JSONDecoder().decode(AuthFile.self, from: data)
-            let token = auth.tokens
-            guard !token.accessToken.isEmpty else {
-                throw ChatGPTCredentialError.authFileInvalid
-            }
-
-            return ChatGPTCredential(
-                accessToken: token.accessToken,
-                refreshToken: token.refreshToken,
-                idToken: token.idToken,
-                accountID: token.accountID,
-                email: nil,
-                clientID: "app_EMoamEEZ73f0CkXaXp7hrann",
-                expiresAt: nil
-            )
-        } catch let error as ChatGPTCredentialError {
-            throw error
-        } catch {
-            throw ChatGPTCredentialError.authFileInvalid
-        }
-    }
-}
-
-final class ChatGPTCredentialStore {
+final class ChatGPTCredentialStore: CredentialVault {
     private let service = "com.msoox.gptusage.chatgpt"
 
-    func loadAll() -> [ChatGPTCredential] {
+    func loadAll() throws -> [ChatGPTCredential] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -120,9 +15,9 @@ final class ChatGPTCredentialStore {
         ]
 
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else {
-            return []
-        }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw ChatGPTCredentialError.keychainFailure(status) }
 
         let values = result as? [Data] ?? []
         return values.compactMap { try? JSONDecoder().decode(ChatGPTCredential.self, from: $0) }
@@ -139,8 +34,9 @@ final class ChatGPTCredentialStore {
         let status = SecItemCopyMatching(query as CFDictionary, nil)
         if status == errSecSuccess {
             let update: [String: Any] = [kSecValueData as String: data]
-            guard SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecSuccess else {
-                throw ChatGPTCredentialError.keychainFailure(status)
+            let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+            guard updateStatus == errSecSuccess else {
+                throw ChatGPTCredentialError.keychainFailure(updateStatus)
             }
             return
         }
@@ -154,6 +50,18 @@ final class ChatGPTCredentialStore {
         let addStatus = SecItemAdd(item as CFDictionary, nil)
         guard addStatus == errSecSuccess else {
             throw ChatGPTCredentialError.keychainFailure(addStatus)
+        }
+    }
+
+    func delete(key: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw ChatGPTCredentialError.keychainFailure(status)
         }
     }
 }

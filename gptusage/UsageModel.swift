@@ -58,6 +58,23 @@ struct UsageHistoryPoint: Identifiable, Codable, Equatable {
     }
 }
 
+/// The only connection metadata stored alongside a usage snapshot. The keys
+/// refer to a Keychain account name or a Codex account ID, never a token.
+struct AccountLink: Codable, Equatable {
+    var accountID: String?
+    var oauthKey: String?
+    var codexKey: String?
+
+    func label(chinese: Bool) -> String {
+        switch (oauthKey != nil, codexKey != nil) {
+        case (true, true): return "OAuth + Codex"
+        case (true, false): return "OAuth · Keychain"
+        case (false, true): return chinese ? "本机 Codex · 只读" : "Local Codex · Read-only"
+        case (false, false): return chinese ? "等待同步" : "Awaiting sync"
+        }
+    }
+}
+
 struct UsageAccount: Identifiable, Codable, Equatable {
     let id: UUID
     var displayName: String
@@ -77,6 +94,7 @@ struct UsageAccount: Identifiable, Codable, Equatable {
     var rotationIncluded: Bool
     var prewarmIncluded: Bool
     var resetPolicyEnabled: Bool
+    var link: AccountLink?
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -97,6 +115,7 @@ struct UsageAccount: Identifiable, Codable, Equatable {
         case rotationIncluded
         case prewarmIncluded
         case resetPolicyEnabled
+        case link
     }
 
     init(
@@ -159,6 +178,7 @@ struct UsageAccount: Identifiable, Codable, Equatable {
         rotationIncluded = try values.decodeIfPresent(Bool.self, forKey: .rotationIncluded) ?? true
         prewarmIncluded = try values.decodeIfPresent(Bool.self, forKey: .prewarmIncluded) ?? false
         resetPolicyEnabled = try values.decodeIfPresent(Bool.self, forKey: .resetPolicyEnabled) ?? false
+        link = try values.decodeIfPresent(AccountLink.self, forKey: .link)
     }
 
     var usedPercent: Double {
@@ -375,6 +395,10 @@ final class UsageStore: ObservableObject {
     @Published private(set) var clock = Date.now
     @Published private(set) var syncState: LiveSyncState = .idle
     @Published private(set) var isRefreshing = false
+    @Published private(set) var accountStates: [UUID: LiveSyncState] = [:]
+    @Published private(set) var codexHidden = false
+    @Published var accountIssue: String?
+    private var refreshRequested = false
     @Published private(set) var codexTokenUsage = CodexTokenUsage()
     @Published private(set) var prewarmStatus = ""
     @Published private(set) var resetStatus = ""
@@ -382,9 +406,8 @@ final class UsageStore: ObservableObject {
 
     private let defaults: UserDefaults?
     private let defaultsKey = "usageStore.v2"
-    private let usageClient = ChatGPTUsageClient()
+    let sessions: AccountSessions
     private let prewarmClient = ChatGPTPrewarmClient()
-    private let credentialStore = ChatGPTCredentialStore()
     private let codexTokenReader = CodexTokenUsageReader()
     private var codexLastRowID: Int64 = 0
     private var rotationTask: Task<Void, Never>?
@@ -473,8 +496,11 @@ final class UsageStore: ObservableObject {
     }
 
     /// A nil store keeps the test host offline and independent of the user's preferences.
-    init(defaults: UserDefaults? = .standard) {
+    init(defaults: UserDefaults? = .standard, sessions: AccountSessions? = nil) {
         self.defaults = defaults
+        self.sessions = sessions ?? AccountSessions(
+            vault: ChatGPTCredentialStore(), client: ChatGPTUsageClient(), reader: CodexAuthReader(), defaults: defaults
+        )
         if
             let data = defaults?.data(forKey: defaultsKey),
             let persisted = try? JSONDecoder().decode(Persisted.self, from: data)
@@ -536,6 +562,7 @@ final class UsageStore: ObservableObject {
             selectedAccountID = accounts.first?.id
         }
 
+        updateCodexVisibility()
         startRotationIfNeeded()
         startClock()
         startAutomaticRefresh()
@@ -555,11 +582,60 @@ final class UsageStore: ObservableObject {
         selectedAccountID = account.id
     }
 
+    func state(for account: UsageAccount) -> LiveSyncState {
+        accountStates[account.id] ?? .idle
+    }
+
+    private func updateCodexVisibility() {
+        codexHidden = (try? sessions.reader.read()).map(sessions.isHidden) ?? false
+    }
+
+    func restoreCodex() {
+        do {
+            try sessions.restoreCodex()
+            updateCodexVisibility()
+            sync()
+        } catch { accountIssue = describe(error) }
+    }
+
     func remove(_ account: UsageAccount) {
-        accounts.removeAll { $0.id == account.id }
-        if selectedAccountID == account.id {
-            selectedAccountID = accounts.first?.id
+        guard let current = accounts.first(where: { $0.id == account.id }) else { return }
+        do {
+            try sessions.remove(current)
+        } catch {
+            accountIssue = describe(error)
+            return
         }
+        accounts.removeAll { $0.id == account.id }
+        accountStates[account.id] = nil
+        if selectedAccountID == account.id { selectedAccountID = accounts.first?.id }
+        if resetCandidateAccountID == account.id {
+            resetCandidateAccountID = nil
+            resetStatus = ""
+        }
+        prewarmLastRun = prewarmLastRun.filter { !$0.key.hasSuffix(account.id.uuidString) }
+        updateCodexVisibility()
+        if accounts.isEmpty { syncState = .needsLogin }
+        if isRefreshing { refreshRequested = true }
+        save()
+    }
+
+    func describe(_ error: Error) -> String {
+        let zh = language.usesChinese
+        if let issue = error as? ChatGPTCredentialError { return issue.message(chinese: zh) }
+        if let issue = error as? ChatGPTUsageError {
+            switch issue {
+            case .httpStatus(401), .httpStatus(403):
+                return zh ? "登录已失效，请重新授权。" : "Sign-in expired. Reconnect this account."
+            case let .httpStatus(code):
+                return zh ? "用量服务返回 HTTP \(code)。" : "Usage service returned HTTP \(code)."
+            case .noUsageWindows:
+                return zh ? "没有可用的额度窗口。" : "No quota window was returned."
+            case .invalidResponse:
+                return zh ? "无法读取用量数据。" : "Could not read usage data."
+            }
+        }
+        return zh ? "连接失败，请检查网络后重试。" : "Connection failed. Check your network and try again."
     }
 
     func setRotationIncluded(_ included: Bool, for account: UsageAccount) {
@@ -612,7 +688,7 @@ final class UsageStore: ObservableObject {
             syncState = .loading
             do {
                 let credential = try await ChatGPTOAuthAuthenticator().authenticate()
-                try credentialStore.save(credential)
+                _ = try sessions.save(credential, replacing: nil)
                 await refreshLiveUsage()
             } catch {
                 syncState = .failed(error.localizedDescription)
@@ -621,49 +697,71 @@ final class UsageStore: ObservableObject {
     }
 
     func refreshLiveUsage() async {
-        guard defaults != nil, !isRefreshing else { return }
-        isRefreshing = true
-        syncState = .loading
-        defer { isRefreshing = false }
-
-        await scanCodexTokenUsage()
-
-        var credentials = credentialStore.loadAll()
-        if let managedCredential = try? CodexAuthReader().read() {
-            credentials.append(managedCredential)
+        guard defaults != nil else { return }
+        guard !isRefreshing else {
+            refreshRequested = true
+            return
         }
-        credentials = uniqueCredentials(credentials)
+        isRefreshing = true
+        defer {
+            isRefreshing = false
+            if refreshRequested {
+                refreshRequested = false
+                sync()
+            }
+        }
+        syncState = .loading
+        await scanCodexTokenUsage()
+        guard !Task.isCancelled else { syncState = .idle; return }
+        await refreshAccounts()
+    }
 
-        guard !credentials.isEmpty else {
+    func refreshAccounts() async {
+        updateCodexVisibility()
+        let available: [AccountSession]
+        do {
+            available = try sessions.load()
+        } catch {
+            syncState = .failed(describe(error))
+            for account in accounts { accountStates[account.id] = syncState }
+            return
+        }
+
+        let version = sessions.revision
+        for account in accounts {
+            accountStates[account.id] = available.contains(where: { $0.matches(account) }) ? .loading : .needsLogin
+        }
+        guard !available.isEmpty else {
             syncState = .needsLogin
             return
         }
 
         var didSync = false
         var lastError: Error?
-        let keychainCredentials = credentialStore.loadAll()
-
-        for credential in credentials {
+        for session in available {
             do {
-                let freshCredential = try await usageClient.refreshIfNeeded(credential)
-                let snapshot = try await usageClient.fetch(using: freshCredential)
-                apply(snapshot)
+                let snapshot = try await sessions.fetch(session)
+                apply(snapshot, session: session)
                 didSync = true
-
-                if keychainCredentials.contains(where: { $0.accountKey == credential.accountKey }) {
-                    try? credentialStore.save(freshCredential)
-                }
             } catch {
+                if version != sessions.revision || Task.isCancelled {
+                    for account in accounts where state(for: account) == .loading { accountStates[account.id] = .idle }
+                    if syncState == .loading { syncState = .idle }
+                    return
+                }
                 lastError = error
+                if let match = accounts.first(where: session.matches) {
+                    switch error {
+                    case ChatGPTUsageError.httpStatus(401), ChatGPTUsageError.httpStatus(403):
+                        accountStates[match.id] = .needsLogin
+                    default: accountStates[match.id] = .failed(describe(error))
+                    }
+                }
             }
         }
-
-        if didSync {
-            lastSync = .now
-            syncState = .live
-        } else {
-            syncState = .failed(lastError?.localizedDescription ?? "无法读取 ChatGPT 用量")
-        }
+        if didSync { lastSync = .now }
+        if let lastError { syncState = .failed(describe(lastError)) }
+        else { syncState = .live }
     }
 
     private func startClock() {
@@ -723,12 +821,13 @@ final class UsageStore: ObservableObject {
     }
 
     private func sendPrewarm(slotKey: String) async {
-        var credentials = credentialStore.loadAll()
-        if let managedCredential = try? CodexAuthReader().read() {
-            credentials.append(managedCredential)
+        let available: [AccountSession]
+        do { available = try sessions.load() }
+        catch { prewarmStatus = describe(error); return }
+        let version = sessions.revision
+        let targets = accounts.filter {
+            $0.prewarmIncluded && !$0.isWeeklyOnly && prewarmLastRun["\(slotKey)-\($0.id.uuidString)"] == nil
         }
-        let unique = uniqueCredentials(credentials)
-        let targets = accounts.filter { $0.prewarmIncluded && !$0.isWeeklyOnly }
         guard !targets.isEmpty else {
             prewarmStatus = "没有启用预热的五小时账号"
             return
@@ -741,19 +840,18 @@ final class UsageStore: ObservableObject {
             return
         }
         for account in targets {
-            guard let credential = unique.first(where: {
-                $0.email?.caseInsensitiveCompare(account.email) == .orderedSame
-            }) else {
+            guard version == sessions.revision, !Task.isCancelled else { return }
+            guard let session = available.first(where: { $0.matches(account) }) else {
                 lastError = "未找到 \(account.email) 的登录凭据"
                 continue
             }
 
             do {
-                let freshCredential = try await usageClient.refreshIfNeeded(credential)
-                if credentialStore.loadAll().contains(where: { $0.accountKey == credential.accountKey }) {
-                    try? credentialStore.save(freshCredential)
-                }
+                let freshCredential = try await sessions.credential(for: session)
+                guard version == sessions.revision, !Task.isCancelled,
+                      accounts.contains(where: { $0.id == account.id && $0.prewarmIncluded }) else { continue }
                 let result = try await prewarmClient.send(using: freshCredential, model: model)
+                guard version == sessions.revision else { return }
                 prewarmLastRun["\(slotKey)-\(account.id.uuidString)"] = .now
                 successCount += 1
                 prewarmStatus = "已发送 \(successCount)/\(targets.count) 个账号 · \(result.outputTokens.map(String.init) ?? "—") output token"
@@ -777,65 +875,58 @@ final class UsageStore: ObservableObject {
         return model
     }
 
-    private func apply(_ snapshot: ChatGPTUsageSnapshot) {
-        let email = snapshot.email?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchingIndex = email.flatMap { value in
-            accounts.firstIndex { $0.email.caseInsensitiveCompare(value) == .orderedSame }
+    @discardableResult
+    func apply(_ snapshot: ChatGPTUsageSnapshot, session: AccountSession) -> UsageAccount {
+        let email = snapshot.email?.nonBlank ?? session.credential.email?.nonBlank
+        var link = session.link
+        link.accountID = snapshot.accountID?.nonBlank ?? link.accountID
+        let identity = AccountIdentity(id: link.accountID, email: email)
+        let exact = link.accountID.flatMap { id in accounts.firstIndex { $0.link?.accountID == id } }
+        let matchingIndex = exact ?? accounts.firstIndex {
+            $0.identity.matches(identity) || (link.accountID == nil && session.matches($0))
         }
-
+        var account = matchingIndex.map { accounts[$0] } ?? UsageAccount(
+            displayName: accountName(for: email),
+            email: email ?? "ChatGPT account",
+            plan: displayPlan(snapshot.planType),
+            fiveHourUsed: snapshot.fiveHourUsed ?? 0,
+            resetDate: snapshot.primaryResetDate ?? .now,
+            weeklyUsed: snapshot.weeklyUsed ?? 0,
+            weeklyResetDate: snapshot.weeklyResetDate,
+            hasFiveHourWindow: snapshot.hasFiveHourWindow,
+            primaryWindowSeconds: snapshot.primaryWindowSeconds ?? (snapshot.hasFiveHourWindow ? 18_000 : 604_800)
+        )
+        if let email {
+            account.email = email
+            account.displayName = accountName(for: email)
+        }
+        link.accountID = link.accountID ?? account.link?.accountID
+        account.link = link
+        if let plan = snapshot.planType?.nonBlank { account.plan = displayPlan(plan) }
+        if let used = snapshot.fiveHourUsed { account.fiveHourUsed = used }
+        if let used = snapshot.weeklyUsed { account.weeklyUsed = used }
+        if let reset = snapshot.primaryResetDate { account.resetDate = reset }
+        account.weeklyResetDate = snapshot.weeklyResetDate
+        account.hasFiveHourWindow = snapshot.hasFiveHourWindow
+        if let seconds = snapshot.primaryWindowSeconds, seconds > 0 { account.primaryWindowSeconds = seconds }
+        account.lastUpdated = .now
+        account.resetOpportunity.lastChecked = .now
+        if !account.resetOpportunity.isKnown {
+            account.resetOpportunity.message = "官方 Usage 未提供可读取的重置机会数据"
+        }
         let index: Int
         if let matchingIndex {
             index = matchingIndex
+            accounts[index] = account
         } else {
-            let newAccount = UsageAccount(
-                displayName: accountName(for: email),
-                // The usage endpoint can omit the email for a valid session.
-                // Keep a neutral local label instead of inventing an address.
-                email: email ?? "ChatGPT account",
-                plan: displayPlan(snapshot.planType),
-                fiveHourUsed: snapshot.fiveHourUsed ?? 0,
-                resetDate: snapshot.primaryResetDate ?? Date.now,
-                weeklyUsed: snapshot.weeklyUsed ?? 0,
-                weeklyResetDate: snapshot.weeklyResetDate,
-                hasFiveHourWindow: snapshot.hasFiveHourWindow,
-                primaryWindowSeconds: snapshot.primaryWindowSeconds ?? (snapshot.hasFiveHourWindow ? 5 * 60 * 60 : 7 * 24 * 60 * 60)
-            )
-            accounts.append(newAccount)
-            selectedAccountID = newAccount.id
+            accounts.append(account)
+            selectedAccountID = account.id
             index = accounts.count - 1
         }
-
-        if let planType = snapshot.planType, !planType.isEmpty {
-            accounts[index].plan = displayPlan(planType)
-        }
-        if let fiveHourUsed = snapshot.fiveHourUsed {
-            accounts[index].fiveHourUsed = fiveHourUsed
-        }
-        if let resetDate = snapshot.fiveHourResetDate {
-            if snapshot.hasFiveHourWindow {
-                accounts[index].resetDate = resetDate
-            }
-        }
-        if let weeklyUsed = snapshot.weeklyUsed {
-            accounts[index].weeklyUsed = weeklyUsed
-        }
-        if let primaryResetDate = snapshot.primaryResetDate {
-            accounts[index].resetDate = primaryResetDate
-        }
-        accounts[index].weeklyResetDate = snapshot.weeklyResetDate
-        accounts[index].hasFiveHourWindow = snapshot.hasFiveHourWindow
-        if let primaryWindowSeconds = snapshot.primaryWindowSeconds, primaryWindowSeconds > 0 {
-            accounts[index].primaryWindowSeconds = primaryWindowSeconds
-        }
-        accounts[index].lastUpdated = .now
-        var opportunity = accounts[index].resetOpportunity
-        opportunity.lastChecked = .now
-        if !opportunity.isKnown {
-            opportunity.message = "官方 Usage 未提供可读取的重置机会数据"
-        }
-        accounts[index].resetOpportunity = opportunity
+        accountStates[account.id] = .live
         recordHistory(for: index)
         evaluateResetCandidate(for: index)
+        return accounts[index]
     }
 
     private func evaluateResetCandidate(for index: Int) {
@@ -888,15 +979,6 @@ final class UsageStore: ObservableObject {
         // double-counting when automatic refresh runs every minute.
         codexTokenUsage = result.delta
         save()
-    }
-
-    private func uniqueCredentials(_ values: [ChatGPTCredential]) -> [ChatGPTCredential] {
-        var seen = Set<String>()
-        return values.filter { credential in
-            let key = credential.accountKey
-            guard seen.insert(key).inserted else { return false }
-            return true
-        }
     }
 
     private func windowID(resetDate: Date, seconds: Double) -> String {

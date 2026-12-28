@@ -79,7 +79,7 @@ struct MenuBarPopover: View {
                 .frame(height: 76)
 
                 HStack {
-                    SyncStatusBadge(state: store.syncState)
+                    SyncStatusBadge(state: store.state(for: account))
                     Spacer()
                     Button {
                         store.sync()
@@ -300,7 +300,7 @@ struct UsageSummaryHero: View {
                 VStack(alignment: .trailing, spacing: 5) {
                     Text(account.plan)
                         .font(.subheadline.weight(.semibold))
-                    SyncStatusBadge(state: store.syncState)
+                    SyncStatusBadge(state: store.state(for: account))
                 }
             }
             HStack(alignment: .lastTextBaseline, spacing: 9) {
@@ -395,6 +395,7 @@ struct AccountSidebarRow: View {
     @Binding var rotationBinding: Bool
     let onSelect: () -> Void
     let onRemove: () -> Void
+    @State private var confirmingRemoval = false
     @Environment(\.appLanguage) private var language
 
     var body: some View {
@@ -420,7 +421,7 @@ struct AccountSidebarRow: View {
             Menu {
                 Toggle(uiText("加入状态栏轮换", "Include in menu-bar rotation", language), isOn: $rotationBinding)
                 Divider()
-                Button(uiText("移除账号", "Remove account", language), role: .destructive, action: onRemove)
+                Button(uiText("移除账号", "Remove account", language), role: .destructive) { confirmingRemoval = true }
             } label: {
                 Image(systemName: rotationBinding ? "arrow.triangle.2.circlepath.circle.fill" : "ellipsis.circle")
                     .foregroundStyle(rotationBinding ? .blue : .secondary)
@@ -431,6 +432,7 @@ struct AccountSidebarRow: View {
         .padding(.vertical, 9)
         .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
         .contentShape(Rectangle())
+        .confirmAccountRemoval(account, isPresented: $confirmingRemoval, language: language, remove: onRemove)
     }
 }
 
@@ -456,7 +458,7 @@ struct QuotaMonitorColumn: View {
                         VStack(alignment: .trailing, spacing: 6) {
                             Text(account.plan)
                                 .font(.subheadline.weight(.semibold))
-                            SyncStatusBadge(state: store.syncState)
+                            SyncStatusBadge(state: store.state(for: account))
                         }
                     }
 
@@ -583,7 +585,7 @@ struct ControlRail: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     HStack {
-                        SyncStatusBadge(state: store.syncState)
+                        SyncStatusBadge(state: store.state(for: account))
                         Spacer()
                         Button(uiText("刷新", "Refresh", language)) { store.sync() }
                             .buttonStyle(.bordered)
@@ -1196,6 +1198,27 @@ struct AccountSettingsView: View {
                 .fixedSize()
             }
 
+            if store.codexHidden {
+                HStack {
+                    Text(uiText("已隐藏本机 Codex 账号", "Local Codex account hidden", language))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(uiText("恢复导入", "Restore import", language)) { store.restoreCodex() }
+                }
+                .font(.callout)
+            }
+            if case let .failed(message) = store.syncState {
+                HStack {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(uiText("重试", "Retry", language)) { store.sync() }
+                        .disabled(store.isRefreshing)
+                }
+                .font(.callout)
+            }
+
             if store.accounts.isEmpty {
                 ContentUnavailableView(
                     uiText("暂无账号", "No accounts", language),
@@ -1216,6 +1239,13 @@ struct AccountSettingsView: View {
         }
         .padding(.horizontal, AppSpacing.windowInset)
         .padding(.vertical, AppSpacing.verticalInset)
+        .alert(uiText("无法更新账号", "Couldn’t update account", language), isPresented: Binding(
+            get: { store.accountIssue != nil }, set: { if !$0 { store.accountIssue = nil } }
+        )) {
+            Button(uiText("好", "OK", language)) { store.accountIssue = nil }
+        } message: {
+            Text(store.accountIssue ?? "")
+        }
         .sheet(isPresented: $store.showingAddAccount) {
             OAuthAddAccountSheet(store: store)
         }
@@ -1227,9 +1257,21 @@ struct AccountSettingsRow: View {
     @ObservedObject var store: UsageStore
     @Environment(\.appLanguage) private var language
 
+    @State private var confirmingRemoval = false
+
     var body: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(account.link?.label(chinese: language.usesChinese) ?? uiText("等待同步", "Awaiting sync", language))
+                    Spacer()
+                    Text(account.lastUpdated, format: .dateTime.month().day().hour().minute())
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                if case let .failed(message) = store.state(for: account) {
+                    Text(message).font(.callout).foregroundStyle(.orange)
+                }
                 Toggle(uiText("加入状态栏轮换", "Include in menu-bar rotation", language), isOn: Binding(
                     get: { account.rotationIncluded },
                     set: { store.setRotationIncluded($0, for: account) }
@@ -1247,7 +1289,7 @@ struct AccountSettingsRow: View {
                     Button(uiText("设为当前账号", "Use as current account", language)) { store.select(account) }
                         .disabled(store.selectedAccountID == account.id)
                     Spacer()
-                    Button(uiText("移除账号", "Remove account", language), role: .destructive) { store.remove(account) }
+                    Button(uiText("移除账号", "Remove account", language), role: .destructive) { confirmingRemoval = true }
                 }
                 .buttonStyle(.bordered)
             }
@@ -1271,6 +1313,8 @@ struct AccountSettingsRow: View {
                         .help(account.email)
                 }
                 Spacer()
+                SyncStatusBadge(state: store.state(for: account))
+                    .fixedSize()
                 if store.selectedAccountID == account.id {
                     Text(uiText("当前", "Current", language))
                         .font(.caption.weight(.semibold))
@@ -1281,10 +1325,26 @@ struct AccountSettingsRow: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 10)
+        .confirmAccountRemoval(account, isPresented: $confirmingRemoval, language: language) {
+            store.remove(account)
+        }
     }
 }
 
 private extension View {
+    func confirmAccountRemoval(_ account: UsageAccount, isPresented: Binding<Bool>, language: AppLanguage, remove: @escaping () -> Void) -> some View {
+        confirmationDialog(
+            uiText("移除 \(account.email)？", "Remove \(account.email)?", language),
+            isPresented: isPresented, titleVisibility: .visible
+        ) {
+            Button(uiText("移除账号", "Remove account", language), role: .destructive, action: remove)
+            Button(uiText("取消", "Cancel", language), role: .cancel) {}
+        } message: {
+            Text(uiText("将删除此账号的本地用量记录和 GPT Usage 钥匙串凭据。如来自 Codex，将停止导入该账号，Codex 登录文件保持不变。",
+                        "Deletes this account’s local usage history and GPT Usage Keychain entry. A linked Codex account will be hidden. The Codex sign-in file stays unchanged.", language))
+        }
+    }
+
     func settingsForm() -> some View {
         // Grouped forms already inset their sections by 20 pt on macOS.
         formStyle(.grouped)
